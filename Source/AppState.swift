@@ -34,6 +34,7 @@ final class AppState {
 
     func start(modelContext: ModelContext, modelContainer: ModelContainer) {
         self.modelContainer = modelContainer
+        ClipStore.detachSharedPinboardClips(in: modelContext)
         clipboardMonitor.start(modelContext: modelContext)
         panelController.onPanelWillHide = { [weak self] in
             self?.searchState.reset()
@@ -46,6 +47,9 @@ final class AppState {
 
     func togglePanel() {
         guard let container = modelContainer else { return }
+        if !panelController.isVisible {
+            clipboardMonitor.purgeExpiredHistory()
+        }
         panelController.toggle(modelContainer: container, appState: self)
     }
 
@@ -96,13 +100,10 @@ final class AppState {
         finishPaste()
     }
 
-    /// Pushes pasted items to the top of History by refreshing `copiedAt`.
+    /// Pushes pasted items to the top of History; pinboard clips are added to History as their own copy.
     private func bumpItemsToTopOfHistory(_ items: [ClipboardItem]) {
-        let now = Date()
-        for (offset, item) in items.enumerated() {
-            item.copiedAt = now.addingTimeInterval(Double(offset) * 0.001)
-        }
-        try? modelContainer?.mainContext.save()
+        guard let context = modelContainer?.mainContext else { return }
+        ClipStore.recordPaste(items, in: context)
     }
 
     private func finishPaste() {

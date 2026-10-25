@@ -12,7 +12,6 @@ struct ClipboardQuickLookView: View {
     @State private var imageMetadata: (width: Int, height: Int)?
     @State private var showActualSize = false
     @State private var cachedCharCount: Int = 0
-    @State private var cachedIsCodeLike: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -34,17 +33,17 @@ struct ClipboardQuickLookView: View {
                     imageMetadata = (rep.pixelsWide, rep.pixelsHigh)
                 }
                 cachedCharCount = 0
-                cachedIsCodeLike = false
             } else {
                 cachedImage = nil
                 imageMetadata = nil
                 showActualSize = false
 
                 let text = item.textContent ?? ""
-                cachedCharCount = text.count
-                let sample = text.prefix(2000)
-                let codeKeywords = ["func ", "var ", "let ", "class ", "struct ", "import ", "def ", "return ", "if ", "for ", "{", "}"]
-                cachedIsCodeLike = codeKeywords.contains { sample.contains($0) }
+                let charCount = await Task.detached(priority: .userInitiated) {
+                    text.count
+                }.value
+                guard !Task.isCancelled else { return }
+                cachedCharCount = charCount
             }
         }
     }
@@ -178,12 +177,18 @@ struct ClipboardQuickLookView: View {
     private var textContent: some View {
         SelectableTextView(
             text: item.textContent ?? "...",
-            isMonospaced: cachedIsCodeLike,
+            isMonospaced: isCodeLike,
             fontSize: 14,
             lineSpacing: 5
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(contentBackground)
+    }
+
+    private var isCodeLike: Bool {
+        guard let sample = item.textContent?.prefix(2000) else { return false }
+        let codeKeywords = ["func ", "var ", "let ", "class ", "struct ", "import ", "def ", "return ", "if ", "for ", "{", "}"]
+        return codeKeywords.contains { sample.contains($0) }
     }
 
     private var imageContent: some View {

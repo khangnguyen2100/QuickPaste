@@ -2,19 +2,27 @@ import SwiftUI
 import ServiceManagement
 
 struct GeneralSettingsTab: View {
-    @AppStorage("historyLimit") private var historyLimit: Int = 500
+    @Environment(AppState.self) private var appState
+    @AppStorage(HistoryRetention.defaultsKey) private var retention: HistoryRetention = .current()
     @State private var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         Form {
-            Picker("History Limit", selection: $historyLimit) {
-                Text("100").tag(100)
-                Text("500").tag(500)
-                Text("1,000").tag(1000)
-                Text("5,000").tag(5000)
-                Text("Unlimited").tag(0)
+            Section {
+                Picker("Keep History For", selection: $retention) {
+                    ForEach(HistoryRetention.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                .onChange(of: retention) { _, _ in
+                    appState.clipboardMonitor.purgeExpiredHistory(force: true)
+                }
+            } footer: {
+                Text("Older clips are removed from history automatically. Pinboard clips are never removed automatically.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.menu)
 
             Toggle("Launch at Login", isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { _, newValue in

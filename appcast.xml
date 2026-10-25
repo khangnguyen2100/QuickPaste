@@ -6,6 +6,28 @@
     <description>Most recent changes with links to updates.</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.0</title>
+      <sparkle:version>2</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <description><![CDATA[
+        <ul>
+          <li>Pinboards are now independent from clipboard history: deleting or clearing history never removes pinboard clips, and removing pinboard clips never touches history</li>
+          <li>Pasting a pinboard clip (Enter or double-click) puts it at the top of history</li>
+          <li>History is now kept by time instead of by count (1 week to 1 year, or forever; default 3 months). Pinboard clips are never removed automatically</li>
+          <li>Note: on first launch, history clips older than 3 months are removed (users who chose "Unlimited" keep everything)</li>
+          <li>Much faster panel, preview and Quick Look with very large text clips; previews of huge text show the first 200,000 characters</li>
+          <li>Safer recovery when the data store can't be opened</li>
+        </ul>
+      ]]></description>
+      <pubDate>Sun, 25 Oct 2026 23:55:00 +0700</pubDate>
+      <enclosure
+        url="https://github.com/khangnguyen2100/QuickPaste/releases/download/v1.1.0/QuickPaste-v1.1.0.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="NhhKiNfJw4daIif7VtNRd21E2zFBxFJCpV3J9WYgPV2yBpVGKmGtPhcAV/abqM4T5DdjmeXrH3xHBSzGSgh7Cw=="
+        length="4877024"
+      />
+    </item>
+    <item>
       <title>Version 1.0.0</title>
       <sparkle:version>1</sparkle:version>
       <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>

@@ -10,7 +10,6 @@ struct PreviewView: View {
     @State private var cachedNSImage: NSImage?
     @State private var imageMetadata: (width: Int, height: Int)?
     @State private var cachedTextMetadata: (chars: Int, words: Int, lines: Int) = (0, 0, 0)
-    @State private var cachedIsCodeLike: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,17 +44,14 @@ struct PreviewView: View {
                     imageMetadata = (rep.pixelsWide, rep.pixelsHigh)
                 }
                 cachedTextMetadata = (0, 0, 0)
-                cachedIsCodeLike = false
             } else {
                 let text = item.textContent ?? ""
-                let chars = text.count
-                let words = text.split { $0.isWhitespace || $0.isNewline }.count
-                let lines = text.components(separatedBy: .newlines).count
-                cachedTextMetadata = (chars, words, lines)
-
-                let sample = text.prefix(2000)
-                let codeKeywords = ["func ", "var ", "let ", "class ", "struct ", "import ", "def ", "return ", "if ", "for "]
-                cachedIsCodeLike = codeKeywords.contains { sample.contains($0) }
+                cachedTextMetadata = (0, 0, 0)
+                let stats = await Task.detached(priority: .userInitiated) {
+                    previewTextStats(for: text)
+                }.value
+                guard !Task.isCancelled else { return }
+                cachedTextMetadata = stats
             }
         }
     }
@@ -160,12 +156,18 @@ struct PreviewView: View {
     private var textPreview: some View {
         SelectableTextView(
             text: item.textContent ?? "...",
-            isMonospaced: cachedIsCodeLike,
+            isMonospaced: isCodeLike,
             fontSize: 13.5,
             lineSpacing: 5,
             contentInsets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         )
         .frame(maxHeight: .infinity)
+    }
+
+    private var isCodeLike: Bool {
+        guard let sample = item.textContent?.prefix(2000) else { return false }
+        let codeKeywords = ["func ", "var ", "let ", "class ", "struct ", "import ", "def ", "return ", "if ", "for "]
+        return codeKeywords.contains { sample.contains($0) }
     }
 
     // MARK: - Image Preview
@@ -385,4 +387,24 @@ struct PreviewView: View {
             return item.textContent ?? ""
         }
     }
+}
+
+private func previewTextStats(for text: String) -> (chars: Int, words: Int, lines: Int) {
+    let newlines = CharacterSet.newlines
+    let whitespace = CharacterSet.whitespacesAndNewlines
+    var words = 0
+    var lines = 1
+    var inWord = false
+    for scalar in text.unicodeScalars {
+        if newlines.contains(scalar) {
+            lines += 1
+        }
+        if whitespace.contains(scalar) {
+            inWord = false
+        } else if !inWord {
+            inWord = true
+            words += 1
+        }
+    }
+    return (text.count, words, lines)
 }

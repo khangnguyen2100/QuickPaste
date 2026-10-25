@@ -27,12 +27,13 @@ struct QuickPasteApp: App {
             StoreManager.logger.error("Failed to open store: \(error.localizedDescription)")
         }
 
-        // Attempt 2: delete the corrupted store and retry (backup already exists)
-        StoreManager.deleteStore(at: storeURL)
-        do {
-            return try ModelContainer(for: schema, configurations: [config])
-        } catch {
-            StoreManager.logger.error("Recovery failed: \(error.localizedDescription)")
+        // Attempt 2: move the unreadable store aside and retry with a fresh one
+        if StoreManager.quarantineStore(at: storeURL) {
+            do {
+                return try ModelContainer(for: schema, configurations: [config])
+            } catch {
+                StoreManager.logger.error("Recovery failed: \(error.localizedDescription)")
+            }
         }
 
         // Attempt 3: in-memory fallback (app runs but data isn't persisted)

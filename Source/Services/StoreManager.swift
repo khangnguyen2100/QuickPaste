@@ -65,17 +65,39 @@ enum StoreManager {
         logger.info("Backup created")
     }
 
-    /// For corruption recovery: deletes the store and all related files
-    static func deleteStore(at storeURL: URL) {
+    /// For corruption recovery: moves the store and all related files aside so they can be recovered manually
+    /// Returns false (and moves nothing else) if the main store file couldn't be moved, so it never gets split from its WAL.
+    @discardableResult
+    static func quarantineStore(at storeURL: URL) -> Bool {
         let fm = FileManager.default
         let dir = storeURL.deletingLastPathComponent()
         let name = storeURL.lastPathComponent
+        let stamp = Int(Date().timeIntervalSince1970)
 
-        for suffix in ["", "-wal", "-shm"] {
-            try? fm.removeItem(at: dir.appendingPathComponent(name + suffix))
+        let storeExists = fm.fileExists(atPath: storeURL.path)
+        if storeExists {
+            do {
+                try fm.moveItem(at: storeURL, to: dir.appendingPathComponent("\(name).corrupt-\(stamp)"))
+            } catch {
+                logger.error("Failed to quarantine store: \(error.localizedDescription)")
+                return false
+            }
         }
-        try? fm.removeItem(at: dir.appendingPathComponent(newSupportDirName))
-        logger.info("Deleted store at \(storeURL.path)")
+
+        for suffix in ["-wal", "-shm"] {
+            let src = dir.appendingPathComponent(name + suffix)
+            guard fm.fileExists(atPath: src.path) else { continue }
+            try? fm.moveItem(at: src, to: dir.appendingPathComponent("\(name).corrupt-\(stamp)\(suffix)"))
+        }
+
+        let support = dir.appendingPathComponent(newSupportDirName)
+        if fm.fileExists(atPath: support.path) {
+            try? fm.moveItem(at: support, to: dir.appendingPathComponent("\(newSupportDirName).corrupt-\(stamp)"))
+        }
+        if storeExists {
+            logger.info("Quarantined store at \(storeURL.path)")
+        }
+        return true
     }
 
     // MARK: - Private

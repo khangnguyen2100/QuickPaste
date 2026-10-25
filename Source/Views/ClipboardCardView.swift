@@ -56,7 +56,7 @@ struct ClipboardCardView: View {
             if !pinboards.isEmpty {
                 Menu("Add to Pinboard") {
                     ForEach(pinboards) { pinboard in
-                        let alreadyAdded = pinboard.entries.contains { $0.clipboardItem?.id == item.id }
+                        let alreadyAdded = ClipStore.pinboard(pinboard, containsContentHash: item.contentHash)
                         Button {
                             addToPinboard(pinboard)
                         } label: {
@@ -203,7 +203,7 @@ struct ClipboardCardView: View {
     private var footerInfo: String {
         switch item.contentType {
         case .plainText, .richText, .html, .unknown:
-            let count = item.textContent?.count ?? 0
+            let count = item.textContent?.utf16.count ?? 0
             if count >= 1000 {
                 return "\(String(format: "%.1f", Double(count) / 1000))K chars"
             }
@@ -279,25 +279,11 @@ struct ClipboardCardView: View {
     }
 
     private func addToPinboard(_ pinboard: Pinboard) {
-        let nextOrder = (pinboard.entries.map(\.displayOrder).max() ?? -1) + 1
-        let entry = PinboardEntry(clipboardItem: item, pinboard: pinboard, displayOrder: nextOrder)
-        modelContext.insert(entry)
-        item.isPinned = true
-        try? modelContext.save()
+        ClipStore.add(item, to: pinboard, in: modelContext)
     }
 
     private func deleteItem() {
-        let itemId = item.id
-        let descriptor = FetchDescriptor<PinboardEntry>(
-            predicate: #Predicate { $0.clipboardItem?.id == itemId }
-        )
-        if let entries = try? modelContext.fetch(descriptor) {
-            for entry in entries {
-                modelContext.delete(entry)
-            }
-        }
-        modelContext.delete(item)
-        try? modelContext.save()
+        ClipStore.deleteHistoryItems([item], in: modelContext)
     }
 }
 

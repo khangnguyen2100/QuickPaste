@@ -75,7 +75,8 @@ struct ContentTypeClassifier: Sendable {
         if let text = pasteboard.string(forType: .string), !text.isEmpty {
             if let data = text.data(using: .utf8) {
                 // Check if text is actually a URL
-                if let url = URL(string: text), url.scheme != nil, url.host != nil {
+                if text.utf16.count <= 65_536,
+                   let url = URL(string: text), url.scheme != nil, url.host != nil {
                     return ClassifiedContent(contentType: .url, rawData: data, textContent: text)
                 }
                 return ClassifiedContent(contentType: .plainText, rawData: data, textContent: text)

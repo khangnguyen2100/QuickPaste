@@ -48,3 +48,20 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.files.user-selected.read-only: true
         com.apple.security.network.client: true
+    scheme:
+      testTargets:
+        - QuickPasteTests
+
+  QuickPasteTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests
+      - Source/Models
+      - Source/Services/ClipStore.swift
+      - Source/Services/HistoryRetention.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.khangng2100.QuickPasteTests
+        GENERATE_INFOPLIST_FILE: true
+        SWIFT_STRICT_CONCURRENCY: complete

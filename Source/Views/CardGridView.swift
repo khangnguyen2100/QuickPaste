@@ -4,7 +4,7 @@ import SwiftData
 struct CardGridView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \ClipboardItem.copiedAt, order: .reverse)
+    @Query(filter: #Predicate<ClipboardItem> { $0.isInHistory == true }, sort: \ClipboardItem.copiedAt, order: .reverse)
     private var items: [ClipboardItem]
     @Query(sort: \Pinboard.displayOrder)
     private var pinboards: [Pinboard]
@@ -30,8 +30,7 @@ struct CardGridView: View {
                     ScrollViewReader { proxy in
                         ScrollView(.horizontal, showsIndicators: false) {
                             LazyHGrid(rows: rows, spacing: 8) {
-                                ForEach(filteredItems.indices, id: \.self) { index in
-                                    let item = filteredItems[index]
+                                ForEach(Array(filteredItems.enumerated()), id: \.element.id) { index, item in
                                     ClipboardCardView(
                                         item: item,
                                         isSelected: appState.searchState.isSelected(index),
@@ -134,10 +133,10 @@ struct CardGridView: View {
         guard !itemsToDelete.isEmpty else { return }
 
         let minIndex = indices.first ?? 0
-        for item in itemsToDelete {
-            deleteItem(item)
+        if let preview = appState.previewItem, itemsToDelete.contains(where: { $0.id == preview.id }) {
+            appState.selectForPreview(nil)
         }
-        try? modelContext.save()
+        ClipStore.deleteHistoryItems(itemsToDelete, in: modelContext)
 
         let remainingCount = max(filteredItems.count - itemsToDelete.count, 0)
         if remainingCount > 0 {
@@ -147,19 +146,6 @@ struct CardGridView: View {
             appState.searchState.selectionAnchor = nil
             appState.searchState.selectedIndices = []
         }
-    }
-
-    private func deleteItem(_ item: ClipboardItem) {
-        let itemId = item.id
-        let descriptor = FetchDescriptor<PinboardEntry>(
-            predicate: #Predicate { $0.clipboardItem?.id == itemId }
-        )
-        if let entries = try? modelContext.fetch(descriptor) {
-            for entry in entries {
-                modelContext.delete(entry)
-            }
-        }
-        modelContext.delete(item)
     }
 }
 

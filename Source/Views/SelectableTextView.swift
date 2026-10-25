@@ -8,6 +8,22 @@ struct SelectableTextView: NSViewRepresentable {
     var lineSpacing: CGFloat = 5
     var contentInsets: NSEdgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
 
+    final class Coordinator {
+        var appliedContent: AppliedContent?
+    }
+
+    struct AppliedContent: Equatable {
+        let text: String
+        let isMonospaced: Bool
+        let fontSize: CGFloat
+        let lineSpacing: CGFloat
+        let colorScheme: ColorScheme
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -26,6 +42,7 @@ struct SelectableTextView: NSViewRepresentable {
         textContainer.lineFragmentPadding = 0
 
         let layoutManager = NSLayoutManager()
+        layoutManager.allowsNonContiguousLayout = true
         layoutManager.addTextContainer(textContainer)
 
         let textStorage = NSTextStorage()
@@ -55,17 +72,28 @@ struct SelectableTextView: NSViewRepresentable {
         scrollView.documentView = textView
         scrollView.contentInsets = contentInsets
 
-        applyText(to: textView, colorScheme: context.environment.colorScheme)
+        applyText(to: textView, context: context)
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = scrollView.documentView as? NSTextView else { return }
         scrollView.contentInsets = contentInsets
-        applyText(to: textView, colorScheme: context.environment.colorScheme)
+        applyText(to: textView, context: context)
     }
 
-    private func applyText(to textView: NSTextView, colorScheme: ColorScheme) {
+    private func applyText(to textView: NSTextView, context: Context) {
+        let content = AppliedContent(
+            text: text,
+            isMonospaced: isMonospaced,
+            fontSize: fontSize,
+            lineSpacing: lineSpacing,
+            colorScheme: context.environment.colorScheme
+        )
+        let previous = context.coordinator.appliedContent
+        guard previous != content else { return }
+        context.coordinator.appliedContent = content
+
         let font: NSFont = isMonospaced
             ? NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
             : NSFont.systemFont(ofSize: fontSize)
@@ -73,7 +101,7 @@ struct SelectableTextView: NSViewRepresentable {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing
 
-        let textColor: NSColor = colorScheme == .dark
+        let textColor: NSColor = content.colorScheme == .dark
             ? NSColor(white: 0.92, alpha: 1.0)
             : NSColor(white: 0.18, alpha: 1.0)
 
@@ -83,7 +111,20 @@ struct SelectableTextView: NSViewRepresentable {
             .paragraphStyle: paragraph
         ]
 
-        let attributed = NSAttributedString(string: text, attributes: attributes)
+        let attributed = NSAttributedString(string: displayText, attributes: attributes)
         textView.textStorage?.setAttributedString(attributed)
+
+        if previous?.text != text {
+            textView.scrollToBeginningOfDocument(nil)
+        }
+    }
+
+    private static let displayLimit = 200_000
+
+    private var displayText: String {
+        let length = text.utf16.count
+        guard length > Self.displayLimit else { return text }
+        let shown = String(text.unicodeScalars.prefix(Self.displayLimit))
+        return shown + "\n\n… Showing the first \(shown.utf16.count.formatted()) of \(length.formatted()) characters. Paste uses the full text."
     }
 }

@@ -14,8 +14,7 @@ struct NavigationBarView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Pinboard.displayOrder) private var pinboards: [Pinboard]
-    @Query(sort: \ClipboardItem.copiedAt, order: .reverse) private var historyItems: [ClipboardItem]
-    @Query private var pinboardEntries: [PinboardEntry]
+    @Query(ClipStore.recentHistoryDescriptor(limit: 1)) private var newestHistoryItem: [ClipboardItem]
 
     @State private var isAddingPinboard = false
     @State private var newPinboardName = ""
@@ -24,6 +23,7 @@ struct NavigationBarView: View {
     @State private var targetedPinboardID: UUID?
     @State private var renameText = ""
     @State private var isShowingClearAlert = false
+    @State private var clearableHistoryCount = 0
     @FocusState private var isSearchFocused: Bool
 
     var body: some View {
@@ -46,14 +46,14 @@ struct NavigationBarView: View {
         .onChange(of: appState.clearHistoryRequested) { _, newValue in
             if newValue {
                 appState.clearHistoryRequested = false
-                isShowingClearAlert = clearableHistoryCount > 0
+                requestClearHistory()
             }
         }
         .alert("Clear Clipboard History?", isPresented: $isShowingClearAlert) {
             Button("Cancel", role: .cancel) { }
             Button("Clear History", role: .destructive) { clearHistory() }
         } message: {
-            Text("This deletes \(clearableHistoryCount) unpinned clips from history. Pinboard items stay available.")
+            Text("This deletes \(clearableHistoryCount) clips from history. Pinboard clips are not affected.")
         }
         .alert("Delete Pinboard?", isPresented: .init(
             get: { deletingPinboard != nil },
@@ -67,7 +67,7 @@ struct NavigationBarView: View {
                 deletingPinboard = nil
             }
         } message: {
-            Text("This removes the pinboard only. The clips stay in clipboard history.")
+            Text("This deletes the pinboard and its clips. Clipboard history is not affected.")
         }
         .alert("Rename Pinboard", isPresented: .init(
             get: { renamingPinboard != nil },
@@ -174,11 +174,11 @@ struct NavigationBarView: View {
                     iconSize: 13,
                     colorScheme: colorScheme
                 ) {
-                    isShowingClearAlert = true
+                    requestClearHistory()
                 }
-                .disabled(clearableHistoryCount == 0)
-                .opacity(clearableHistoryCount == 0 ? 0.45 : 1)
-                .help(clearableHistoryCount == 0 ? "No unpinned history to clear" : "Clear Clipboard History")
+                .disabled(newestHistoryItem.isEmpty)
+                .opacity(newestHistoryItem.isEmpty ? 0.45 : 1)
+                .help(newestHistoryItem.isEmpty ? "No history to clear" : "Clear Clipboard History")
             }
         }
     }
@@ -268,19 +268,6 @@ struct NavigationBarView: View {
         )
     }
 
-    private var pinnedItemIDs: Set<UUID> {
-        Set(pinboardEntries.compactMap { $0.clipboardItem?.id })
-    }
-
-    private var clearableHistoryItems: [ClipboardItem] {
-        let pinned = pinnedItemIDs
-        return historyItems.filter { !pinned.contains($0.id) }
-    }
-
-    private var clearableHistoryCount: Int {
-        clearableHistoryItems.count
-    }
-
     private func dropTargetBinding(for pinboardId: UUID) -> Binding<Bool> {
         Binding(
             get: { targetedPinboardID == pinboardId },
@@ -300,11 +287,13 @@ struct NavigationBarView: View {
         appState.selectedTab = .pinboard(pinboard.id)
     }
 
+    private func requestClearHistory() {
+        clearableHistoryCount = ClipStore.historyCount(in: modelContext)
+        isShowingClearAlert = clearableHistoryCount > 0
+    }
+
     private func clearHistory() {
-        for item in clearableHistoryItems {
-            modelContext.delete(item)
-        }
-        try? modelContext.save()
+        ClipStore.clearHistory(in: modelContext)
     }
 
     private func addDroppedClip(from providers: [NSItemProvider], to pinboardId: UUID) -> Bool {
@@ -340,21 +329,16 @@ struct NavigationBarView: View {
 
     private func addClip(itemId: UUID, toPinboard pinboardId: UUID) -> DroppedClipResult {
         guard
-            let item = historyItems.first(where: { $0.id == itemId }),
+            let item = ClipStore.item(withId: itemId, in: modelContext),
             let pinboard = pinboards.first(where: { $0.id == pinboardId })
         else {
             return .missing
         }
 
-        let alreadyAdded = pinboard.entries.contains { $0.clipboardItem?.id == itemId }
-        guard !alreadyAdded else { return .alreadyAdded(pinboard.name) }
-
-        let nextOrder = (pinboard.entries.map(\.displayOrder).max() ?? -1) + 1
-        let entry = PinboardEntry(clipboardItem: item, pinboard: pinboard, displayOrder: nextOrder)
-        modelContext.insert(entry)
-        item.isPinned = true
-        try? modelContext.save()
-        return .added(pinboard.name)
+        switch ClipStore.add(item, to: pinboard, in: modelContext) {
+        case .added: return .added(pinboard.name)
+        case .alreadyAdded: return .alreadyAdded(pinboard.name)
+        }
     }
 
     private func showDropResult(_ result: DroppedClipResult) {
@@ -387,8 +371,7 @@ struct NavigationBarView: View {
         if appState.selectedTab == .pinboard(pinboard.id) {
             appState.selectedTab = .history
         }
-        modelContext.delete(pinboard)
-        try? modelContext.save()
+        ClipStore.deletePinboard(pinboard, in: modelContext)
     }
 }
 

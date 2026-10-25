@@ -16,7 +16,8 @@ final class ClipboardItem {
     var contentHash: String
     var copiedAt: Date
     var userTitle: String?
-    var isPinned: Bool
+    var isPinned: Bool = false // unused; keeps the store openable by v1.0.0
+    var isInHistory: Bool = true
 
     var contentType: ContentType {
         get { ContentType(rawValue: contentTypeRaw) ?? .unknown }
@@ -30,7 +31,8 @@ final class ClipboardItem {
         thumbnailData: Data? = nil,
         sourceAppName: String? = nil,
         sourceAppBundleId: String? = nil,
-        contentHash: String
+        contentHash: String,
+        isInHistory: Bool = true
     ) {
         self.id = UUID()
         self.contentTypeRaw = contentType.rawValue
@@ -41,7 +43,7 @@ final class ClipboardItem {
         self.sourceAppBundleId = sourceAppBundleId
         self.contentHash = contentHash
         self.copiedAt = Date()
-        self.isPinned = false
+        self.isInHistory = isInHistory
     }
 
     func dragProvider() -> NSItemProvider {

@@ -8,11 +8,11 @@ struct TextCardContent: View {
 
     private var previewText: String {
         guard let text = item.textContent else { return "..." }
-        let maxCharacters = 900
-        if text.count <= maxCharacters {
+        let prefix = text.prefix(900)
+        if prefix.endIndex == text.endIndex {
             return text
         }
-        return String(text.prefix(maxCharacters)) + "..."
+        return String(prefix) + "..."
     }
 
     var body: some View {

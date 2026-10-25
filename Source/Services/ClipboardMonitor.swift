@@ -11,18 +11,15 @@ final class ClipboardMonitor {
     private var modelContext: ModelContext?
     private var excludedBundleIds: Set<String> = []
     private var shouldSkipNextChange: Bool = false
+    @ObservationIgnored private var lastPurgeAt: Date?
 
     var isMonitoring: Bool = false
-    var latestItems: [ClipboardItem] = []
-    var historyLimit: Int {
-        get { UserDefaults.standard.object(forKey: "historyLimit") as? Int ?? 500 }
-        set { UserDefaults.standard.set(newValue, forKey: "historyLimit") }
-    }
 
     func start(modelContext: ModelContext) {
         self.modelContext = modelContext
         lastChangeCount = NSPasteboard.general.changeCount
         loadExcludedApps()
+        purgeExpiredHistory(force: true)
         isMonitoring = true
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -40,16 +37,6 @@ final class ClipboardMonitor {
 
     func toggle() {
         if isMonitoring { stop() } else if let ctx = modelContext { start(modelContext: ctx) }
-    }
-
-    func refreshLatestItems() {
-        guard let modelContext else { return }
-        let descriptor = FetchDescriptor<ClipboardItem>(
-            sortBy: [SortDescriptor(\.copiedAt, order: .reverse)]
-        )
-        var limited = descriptor
-        limited.fetchLimit = 5
-        latestItems = (try? modelContext.fetch(limited)) ?? []
     }
 
     private func poll() {
@@ -97,49 +84,23 @@ final class ClipboardMonitor {
 
         modelContext?.insert(item)
         try? modelContext?.save()
-        cleanupOldItems()
-        refreshLatestItems()
+        purgeExpiredHistory()
     }
 
-    private func cleanupOldItems() {
-        guard let modelContext, historyLimit > 0 else { return }
-
-        let countDescriptor = FetchDescriptor<ClipboardItem>(
-            predicate: #Predicate { !$0.isPinned }
-        )
-        let unpinnedCount = (try? modelContext.fetchCount(countDescriptor)) ?? 0
-
-        guard unpinnedCount > historyLimit else { return }
-
-        let deleteCount = unpinnedCount - historyLimit
-        var fetchDescriptor = FetchDescriptor<ClipboardItem>(
-            predicate: #Predicate { !$0.isPinned },
-            sortBy: [SortDescriptor(\.copiedAt, order: .forward)]
-        )
-        fetchDescriptor.fetchLimit = deleteCount
-
-        guard let itemsToDelete = try? modelContext.fetch(fetchDescriptor) else { return }
-
-        for item in itemsToDelete {
-            let itemId = item.id
-            let entryDescriptor = FetchDescriptor<PinboardEntry>(
-                predicate: #Predicate { $0.clipboardItem?.id == itemId }
-            )
-            if let entries = try? modelContext.fetch(entryDescriptor) {
-                for entry in entries {
-                    modelContext.delete(entry)
-                }
-            }
-            modelContext.delete(item)
-        }
-        try? modelContext.save()
+    func purgeExpiredHistory(force: Bool = false) {
+        guard let modelContext else { return }
+        let now = Date()
+        if !force, let lastPurgeAt, now.timeIntervalSince(lastPurgeAt) < 3600 { return }
+        lastPurgeAt = now
+        guard let cutoff = HistoryRetention.current().cutoff(from: now) else { return }
+        ClipStore.purgeHistory(olderThan: cutoff, in: modelContext)
     }
 
     private func isDuplicate(hash: String) -> Bool {
         guard let modelContext else { return false }
         let tenSecondsAgo = Date().addingTimeInterval(-10)
         let predicate = #Predicate<ClipboardItem> { item in
-            item.contentHash == hash && item.copiedAt > tenSecondsAgo
+            item.isInHistory == true && item.contentHash == hash && item.copiedAt > tenSecondsAgo
         }
         let descriptor = FetchDescriptor<ClipboardItem>(predicate: predicate)
         let count = (try? modelContext.fetchCount(descriptor)) ?? 0

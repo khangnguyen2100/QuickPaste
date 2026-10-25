@@ -173,9 +173,10 @@ struct PinboardGridView: View {
         let minIndex = indices.first ?? 0
         let removeIds = Set(entriesToRemove.map(\.id))
         orderedEntries.removeAll { removeIds.contains($0.id) }
-        for entry in entriesToRemove {
-            modelContext.delete(entry)
+        if let preview = appState.previewItem, entriesToRemove.contains(where: { $0.clipboardItem?.id == preview.id }) {
+            appState.selectForPreview(nil)
         }
+        ClipStore.removeEntries(entriesToRemove, in: modelContext)
         commitOrder()
         updateVisibleEntries()
         if visibleEntries.isEmpty {
@@ -191,7 +192,10 @@ struct PinboardGridView: View {
     private func removeEntry(_ entry: PinboardEntry) {
         let removedIndex = visibleEntries.firstIndex { $0.id == entry.id } ?? appState.searchState.selectedIndex ?? 0
         orderedEntries.removeAll { $0.id == entry.id }
-        modelContext.delete(entry)
+        if let preview = appState.previewItem, entry.clipboardItem?.id == preview.id {
+            appState.selectForPreview(nil)
+        }
+        ClipStore.removeEntries([entry], in: modelContext)
         commitOrder()
         updateVisibleEntries()
         if !visibleEntries.isEmpty {

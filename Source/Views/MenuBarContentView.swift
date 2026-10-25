@@ -5,12 +5,8 @@ struct MenuBarContentView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var updaterViewModel: CheckForUpdatesViewModel
-    @Query(sort: \ClipboardItem.copiedAt, order: .reverse)
-    private var recentItems: [ClipboardItem]
-
-    private var topItems: [ClipboardItem] {
-        Array(recentItems.prefix(5))
-    }
+    @Query(ClipStore.recentHistoryDescriptor(limit: 5))
+    private var topItems: [ClipboardItem]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -133,7 +129,7 @@ struct MenuBarItemRow: View {
     private var displayText: String {
         switch item.contentType {
         case .plainText, .richText, .html, .url:
-            return item.textContent ?? "..."
+            return item.textContent.map { String($0.prefix(200)) } ?? "..."
         case .image:
             return "Image"
         case .fileURL:
