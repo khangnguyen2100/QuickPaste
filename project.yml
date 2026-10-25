@@ -1,0 +1,50 @@
+name: QuickPaste
+options:
+  bundleIdPrefix: com.khangng2100
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+
+packages:
+  KeyboardShortcuts:
+    url: https://github.com/sindresorhus/KeyboardShortcuts
+    from: "2.2.0"
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: "2.7.0"
+
+targets:
+  QuickPaste:
+    type: application
+    platform: macOS
+    sources:
+      - Source
+    resources:
+      - Source/Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.khangng2100.QuickPaste
+        PRODUCT_NAME: QuickPaste
+        INFOPLIST_FILE: Source/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Source/QuickPaste.entitlements
+        GENERATE_INFOPLIST_FILE: false
+        ENABLE_HARDENED_RUNTIME: "YES"
+        SWIFT_STRICT_CONCURRENCY: complete
+    dependencies:
+      - package: KeyboardShortcuts
+      - package: Sparkle
+        product: Sparkle
+    entitlements:
+      path: Source/QuickPaste.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-only: true
+        com.apple.security.network.client: true
