@@ -373,8 +373,7 @@ final class PanelController {
                 return true
             }
 
-            let selectedItems = appState.searchState.selectedIndices
-                .sorted()
+            let selectedItems = MultiPastePlanner.orderedIndices(appState.searchState.selectedIndices)
                 .compactMap { $0 < items.count ? items[$0] : nil }
             if selectedItems.count > 1 {
                 appState.performPaste(selectedItems)

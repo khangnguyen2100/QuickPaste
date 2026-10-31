@@ -21,7 +21,12 @@ final class AppState {
     let panelController = PanelController()
     let searchState = SearchState()
 
-    var selectedTab: PanelTab = .history
+    var selectedTab: PanelTab = .history {
+        didSet {
+            guard selectedTab != oldValue else { return }
+            searchState.clearSelection()
+        }
+    }
     var previewItem: ClipboardItem?
     var panelToast: PanelToast?
     var panelPresentationID = 0
@@ -96,7 +101,7 @@ final class AppState {
         }
         bumpItemsToTopOfHistory(items)
         clipboardMonitor.skipNextChange()
-        pasteService.pasteCombinedText(items)
+        pasteService.pasteItems(items)
         finishPaste()
     }
 

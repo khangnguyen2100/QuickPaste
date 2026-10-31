@@ -22,24 +22,18 @@ struct PasteService {
             }
 
         case .image:
-            guard let image = NSImage(data: item.rawData),
-                  let tiffData = image.tiffRepresentation,
-                  let bitmap = NSBitmapImageRep(data: tiffData),
-                  let pngData = bitmap.representation(using: .png, properties: [:]) else {
+            guard let prepared = Self.prepareImagePNG(item) else {
                 pasteboard.setData(item.rawData, forType: .tiff)
                 break
             }
 
-            // Save a temporary PNG file — terminal apps (e.g. Ghostty) pass images via file path
-            let tempURL = Self.writeTempPNG(pngData, sourceApp: item.sourceAppName)
-
             // Write the file URL first via NSURL writeObjects, then add PNG/TIFF
             // — this order is required for Ghostty to recognize it as an image file
-            if let tempURL {
+            if let tempURL = prepared.tempURL {
                 pasteboard.writeObjects([tempURL as NSURL])
             }
-            pasteboard.setData(pngData, forType: .png)
-            pasteboard.setData(tiffData, forType: .tiff)
+            pasteboard.setData(prepared.pngData, forType: .png)
+            pasteboard.setData(prepared.tiffData, forType: .tiff)
 
         case .url:
             if let text = item.textContent {
@@ -73,6 +67,18 @@ struct PasteService {
         pasteboard.setString(text, forType: .string)
     }
 
+    /// Pastes multiple items. Images/files become multiple pasteboard file URLs (LTR order).
+    func pasteItems(_ items: [ClipboardItem]) {
+        switch MultiPastePlanner.plan(contentTypes: items.map(\.contentType)) {
+        case .single:
+            if let first = items.first { paste(item: first) }
+        case .combinedText:
+            pasteCombinedText(items)
+        case .fileURLs:
+            pasteAsFileURLs(items)
+        }
+    }
+
     func pasteCombinedText(_ items: [ClipboardItem]) {
         let combined = items
             .compactMap { $0.textContent }
@@ -84,6 +90,34 @@ struct PasteService {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(combined, forType: .string)
+    }
+
+    private func pasteAsFileURLs(_ items: [ClipboardItem]) {
+        var urls: [NSURL] = []
+        for item in items {
+            switch item.contentType {
+            case .image:
+                if let prepared = Self.prepareImagePNG(item), let tempURL = prepared.tempURL {
+                    urls.append(tempURL as NSURL)
+                }
+            case .fileURL:
+                if let urlString = String(data: item.rawData, encoding: .utf8),
+                   let url = URL(string: urlString) {
+                    urls.append(url as NSURL)
+                }
+            default:
+                break
+            }
+        }
+
+        guard !urls.isEmpty else {
+            if let first = items.first { paste(item: first) }
+            return
+        }
+
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.writeObjects(urls)
     }
 
     @discardableResult
@@ -126,6 +160,23 @@ struct PasteService {
         return f
     }()
 
+    private struct PreparedImagePNG {
+        let pngData: Data
+        let tiffData: Data
+        let tempURL: URL?
+    }
+
+    private static func prepareImagePNG(_ item: ClipboardItem) -> PreparedImagePNG? {
+        guard let image = NSImage(data: item.rawData),
+              let tiffData = image.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiffData),
+              let pngData = bitmap.representation(using: .png, properties: [:]) else {
+            return nil
+        }
+        let tempURL = writeTempPNG(pngData, sourceApp: item.sourceAppName)
+        return PreparedImagePNG(pngData: pngData, tiffData: tiffData, tempURL: tempURL)
+    }
+
     private static func writeTempPNG(_ data: Data, sourceApp: String?) -> URL? {
         try? FileManager.default.createDirectory(atPath: tempDir, withIntermediateDirectories: true)
         let asciiOnly = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_")
@@ -135,7 +186,8 @@ struct PasteService {
             .trimmingCharacters(in: .whitespaces)
         let appName = (safeName?.isEmpty ?? true) ? "QuickPaste" : safeName!
         let timestamp = filenameDateFormatter.string(from: Date())
-        let filename = "\(appName) \(timestamp).png" as String
+        let unique = UUID().uuidString.prefix(8)
+        let filename = "\(appName) \(timestamp) \(unique).png" as String
         let url = URL(fileURLWithPath: tempDir + filename)
         do {
             try data.write(to: url)

@@ -6,6 +6,24 @@
     <description>Most recent changes with links to updates.</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.1</title>
+      <sparkle:version>3</sparkle:version>
+      <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
+      <description><![CDATA[
+        <ul>
+          <li>Fix pasting multiple selected images: all images paste as files in left-to-right order</li>
+          <li>Fix Cmd+Left/Right tab switching: selection resets to the first item on the new panel</li>
+        </ul>
+      ]]></description>
+      <pubDate>Sat, 31 Oct 2026 10:03:00 +0700</pubDate>
+      <enclosure
+        url="https://github.com/khangnguyen2100/QuickPaste/releases/download/v1.1.1/QuickPaste-v1.1.1.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="UGnahpGK5jIxElPVSQ+//J+2/By0WTXHpVDw4F2nqCJLyiglznlwdCIRwAEAdybeR0M3xE3y/i8ELSbsY3GgDA=="
+        length="4891343"
+      />
+    </item>
+    <item>
       <title>Version 1.1.0</title>
       <sparkle:version>2</sparkle:version>
       <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>

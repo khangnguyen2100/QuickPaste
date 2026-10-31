@@ -60,6 +60,8 @@ targets:
       - Source/Models
       - Source/Services/ClipStore.swift
       - Source/Services/HistoryRetention.swift
+      - Source/Services/MultiPastePlanner.swift
+      - Source/SearchState.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.khangng2100.QuickPasteTests

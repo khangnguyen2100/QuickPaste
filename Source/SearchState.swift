@@ -79,7 +79,7 @@ final class SearchState {
         clearSelection()
     }
 
-    private func clearSelection() {
+    func clearSelection() {
         selectedIndex = nil
         selectionAnchor = nil
         selectedIndices = []
