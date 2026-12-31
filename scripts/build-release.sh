@@ -14,7 +14,7 @@ EXPORT_DIR="${BUILD_DIR}/export"
 DMG_DIR="${BUILD_DIR}/dmg"
 DMG_OUTPUT=""
 
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
 # Get version from Info.plist
 VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "${PROJECT_DIR}/Source/Info.plist")
@@ -149,12 +149,22 @@ fi
 
 echo ""
 echo "==> Signing DMG with EdDSA..."
-SIGN_OUTPUT=$("${SIGN_UPDATE}" "${DMG_OUTPUT}" 2>&1) || { echo "ERROR: ${SIGN_OUTPUT}" >&2; exit 1; }
+if [ -n "${SPARKLE_PRIVATE_KEY:-}" ]; then
+    # CI has no Keychain item, so the key comes from a repository secret, through stdin to keep it off the disk.
+    SIGN_OUTPUT=$(printf '%s\n' "${SPARKLE_PRIVATE_KEY}" | "${SIGN_UPDATE}" --ed-key-file - "${DMG_OUTPUT}" 2>&1) \
+        || { echo "ERROR: ${SIGN_OUTPUT}" >&2; exit 1; }
+else
+    SIGN_OUTPUT=$("${SIGN_UPDATE}" "${DMG_OUTPUT}" 2>&1) || { echo "ERROR: ${SIGN_OUTPUT}" >&2; exit 1; }
+fi
 ED_SIGNATURE=$(echo "${SIGN_OUTPUT}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
 if [ -z "${ED_SIGNATURE}" ]; then
     echo "ERROR: Could not read the EdDSA signature from: ${SIGN_OUTPUT}" >&2
     exit 1
 fi
+
+# Installed copies check updates against the public key they shipped with, so a signature by any other key is useless.
+PUBLIC_KEY=$(/usr/libexec/PlistBuddy -c "Print SUPublicEDKey" "${PROJECT_DIR}/Source/Info.plist")
+xcrun swift "${SCRIPT_DIR}/verify-signature.swift" "${DMG_OUTPUT}" "${ED_SIGNATURE}" "${PUBLIC_KEY}"
 
 echo "==> Updating appcast.xml (first item) and the Homebrew cask..."
 python3 - "${PROJECT_DIR}" "${VERSION}" "${ED_SIGNATURE}" "${DMG_SIZE}" "${SHA256}" <<'PY'

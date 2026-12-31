@@ -24,9 +24,28 @@ Do **not** use `scripts/build-release.sh` for day-to-day development — that sc
 
 ## Release & Distribution
 
-Release host: [GitHub](https://github.com/khangnguyen2100/QuickPaste). DMG filename: `QuickPaste-v{VERSION}.dmg` (matches appcast URL). Releases are built locally (Sparkle EdDSA key lives in the Keychain), not in CI.
+Release host: [GitHub](https://github.com/khangnguyen2100/QuickPaste). DMG filename: `QuickPaste-v{VERSION}.dmg` (matches appcast URL).
 
-### Each release
+### Automatic releases
+
+Merging to `main` publishes a new version (`.github/workflows/release.yml`) when `Source/` or `project.yml` changed since
+the last released version. It runs the tests, then `release.sh prepare` and `release.sh publish --yes`. Everything still
+unreleased goes out together, so a failed release is retried by the next merge or by running the workflow by hand.
+
+`scripts/next-release.py` reads the version bump and the notes (users see them in the update window) from the merged PRs:
+
+- Label `release:minor` or `release:major` bumps that part; without one it's the patch number
+- Label `release:skip` holds the PR back until another one is released
+- Notes are the bullets under a `## Release notes` heading in the PR description, or else the PR title
+
+Labels and descriptions can still be edited after merging, before the workflow runs again.
+
+The workflow signs with the `SPARKLE_PRIVATE_KEY` repository secret, exported from the Keychain with Sparkle's
+`generate_keys -x <file>`. It pins the Xcode version (`DEVELOPER_DIR`); change it in `build.yml` too.
+
+### Releasing by hand
+
+Pull `main` first: the workflow pushes its release commits there.
 
 1. `bash scripts/release.sh prepare 1.2.0 "First change" "Second change"` bumps `Info.plist` (version and build number),
    adds the appcast item, runs `build-release.sh` (DMG in `build/`), and fills in the signature, size and cask sha256.
@@ -46,7 +65,8 @@ notarized apps (needs a paid Apple Developer ID).
 
 - Uses the Sparkle 2.x SPM dependency for in-app auto-updates
 - appcast URL: `https://raw.githubusercontent.com/khangnguyen2100/QuickPaste/main/appcast.xml`
-- The EdDSA private key is stored in the macOS Keychain (`sign_update` accesses it automatically)
+- The EdDSA private key is stored in the macOS Keychain (`sign_update` accesses it automatically) and in the
+  `SPARKLE_PRIVATE_KEY` repository secret. `build-release.sh` checks every signature against the public key
 - The public key is set in Info.plist `SUPublicEDKey` (safe to expose)
 - `CheckForUpdatesViewModel` (`Services/UpdaterService.swift`): passed to views via `@EnvironmentObject`
 - **Code signing (very important)**: the build script uses ad-hoc signing + an identifier-based designated requirement re-sign. **You must sign in inside-out order**: Sparkle's internal XPC services (Installer.xpc, Downloader.xpc) → Autoupdate, Updater.app → Sparkle.framework → the outer app bundle. If you only re-sign the outer app and skip the internal XPC, Sparkle hits a signature chain mismatch when launching the installer, causing the "An error occurred while launching the installer" error
