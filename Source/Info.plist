@@ -22,6 +22,19 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.khangng2100.QuickPaste.clipboard-item-id</string>
+			<key>UTTypeDescription</key>
+			<string>QuickPaste clip reference</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 	<key>SUFeedURL</key>
 	<string>https://raw.githubusercontent.com/khangnguyen2100/QuickPaste/main/appcast.xml</string>
 	<key>SUPublicEDKey</key>

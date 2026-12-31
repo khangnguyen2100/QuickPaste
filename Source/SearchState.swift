@@ -1,4 +1,5 @@
-import SwiftUI
+import Foundation
+import Observation
 
 @MainActor
 @Observable
@@ -12,7 +13,18 @@ final class SearchState {
     var selectedIndices: Set<Int> = []
     var searchFocusToken: Int = 0
 
-    private var debounceTask: Task<Void, Never>?
+    /// Everything that decides which clips are shown, so views can observe it as one value.
+    struct Filter: Equatable {
+        var query: String
+        var contentTypes: Set<ContentType>
+        var dateFilter: DateFilter
+    }
+
+    var filter: Filter {
+        Filter(query: debouncedSearchText, contentTypes: selectedContentTypes, dateFilter: dateFilter)
+    }
+
+    @ObservationIgnored private var debounceTask: Task<Void, Never>?
 
     enum DateFilter: String, CaseIterable, Sendable {
         case all = "All"
@@ -38,6 +50,8 @@ final class SearchState {
     }
 
     func updateSearch(_ text: String) {
+        // The text field sends its unchanged text again when it loses focus; that must not clear the selection.
+        guard text != searchText else { return }
         searchText = text
         clearSelection()
         debounceTask?.cancel()
@@ -55,12 +69,9 @@ final class SearchState {
     }
 
     func reset() {
-        searchText = ""
-        debouncedSearchText = ""
+        clearSearch()
         selectedContentTypes = []
         dateFilter = .all
-        clearSelection()
-        debounceTask?.cancel()
     }
 
     func clearSearch() {
@@ -121,11 +132,18 @@ final class SearchState {
         selectedIndices = [index]
     }
 
+    /// Selects what took the place of a deleted item.
+    func selectNearest(to index: Int, itemCount: Int) {
+        if itemCount > 0 {
+            select(max(0, min(index, itemCount - 1)))
+        } else {
+            clearSelection()
+        }
+    }
+
     func moveSelection(by offset: Int, maxIndex: Int, extend: Bool = false) {
         guard maxIndex >= 0 else {
-            selectedIndex = nil
-            selectionAnchor = nil
-            selectedIndices = []
+            clearSelection()
             return
         }
 
@@ -145,9 +163,7 @@ final class SearchState {
 
     func ensureSelection(itemCount: Int) {
         guard itemCount > 0 else {
-            selectedIndex = nil
-            selectionAnchor = nil
-            selectedIndices = []
+            clearSelection()
             return
         }
 

@@ -35,6 +35,8 @@ struct AboutTab: View {
             }
             .disabled(!updaterViewModel.canCheckForUpdates)
 
+            Toggle("Install updates automatically", isOn: $updaterViewModel.installsUpdatesAutomatically)
+
             Spacer()
         }
         .frame(maxWidth: .infinity)

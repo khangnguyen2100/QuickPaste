@@ -22,11 +22,11 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build
+      - name: Build and test
         run: |
           xcodebuild \
             -project QuickPaste.xcodeproj \
             -scheme QuickPaste \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            test

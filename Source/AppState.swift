@@ -13,13 +13,16 @@ struct PanelToast: Identifiable, Equatable {
     let systemImage: String
 }
 
+/// Ties the services together and holds the UI state shared by the panel's views.
 @MainActor
 @Observable
 final class AppState {
     let clipboardMonitor = ClipboardMonitor()
-    let pasteService = PasteService()
-    let panelController = PanelController()
     let searchState = SearchState()
+    @ObservationIgnored private let pasteService = PasteService()
+    @ObservationIgnored private let panelController = PanelController()
+    @ObservationIgnored private var modelContainer: ModelContainer?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
 
     var selectedTab: PanelTab = .history {
         didSet {
@@ -27,154 +30,116 @@ final class AppState {
             searchState.clearSelection()
         }
     }
-    var previewItem: ClipboardItem?
-    var panelToast: PanelToast?
-    var panelPresentationID = 0
-    var draggedClipboardItemID: UUID?
-    @ObservationIgnored private var toastTask: Task<Void, Never>?
-    private(set) var modelContainer: ModelContainer?
+    private(set) var panelToast: PanelToast?
+    /// The clip being dragged out of the grid, so a pinboard tab can accept it directly.
+    @ObservationIgnored var draggedClipboardItemID: UUID?
+    /// What the visible grid shows, in order. Keyboard navigation indexes into this.
+    @ObservationIgnored var currentFilteredItems: [ClipboardItem] = []
 
-    /// Cached filtered items for keyboard navigation (updated by CardGridView)
-    var currentFilteredItems: [ClipboardItem] = []
+    // Bumped to signal the views; the values themselves carry no meaning.
+    private(set) var panelPresentationID = 0
+    private(set) var deleteRequestID = 0
+    private(set) var clearHistoryRequestID = 0
 
-    func start(modelContext: ModelContext, modelContainer: ModelContainer) {
+    func start(modelContainer: ModelContainer) {
         self.modelContainer = modelContainer
-        ClipStore.detachSharedPinboardClips(in: modelContext)
-        clipboardMonitor.start(modelContext: modelContext)
-        panelController.onPanelWillHide = { [weak self] in
-            self?.searchState.reset()
-            self?.previewItem = nil
-        }
-        setupHotkey()
-        // Request accessibility permission up front for paste automation (shows a prompt on first run)
-        pasteService.ensureAccessibilityPermission()
+        let context = modelContainer.mainContext
+        ClipStore.detachSharedPinboardClips(in: context)
+        clipboardMonitor.start(modelContext: context)
+        panelController.onPanelWillHide = { [weak self] in self?.panelWillHide() }
+        KeyboardShortcuts.onKeyDown(for: .toggleHistoryPanel) { [weak self] in self?.togglePanel() }
+        pasteService.requestAccessibilityPermission()
     }
+
+    // MARK: - Panel
 
     func togglePanel() {
-        guard let container = modelContainer else { return }
+        guard let modelContainer else { return }
         if !panelController.isVisible {
-            clipboardMonitor.purgeExpiredHistory()
+            clipboardMonitor.cleanUp()
         }
-        panelController.toggle(modelContainer: container, appState: self)
+        panelController.toggle(modelContainer: modelContainer, appState: self)
     }
 
-    func markPanelPresented() {
+    func panelDidShow() {
         panelPresentationID += 1
+        // Registered only while the panel is open: a global hotkey takes the keys away from every other app,
+        // and the default ⇧⌘⌫ is Finder's Empty Trash.
+        KeyboardShortcuts.removeHandler(for: .clearHistory)
+        KeyboardShortcuts.onKeyDown(for: .clearHistory) { [weak self] in self?.clearHistoryRequestID += 1 }
     }
 
-    func selectForPreview(_ item: ClipboardItem?) {
-        previewItem = item
+    private func panelWillHide() {
+        KeyboardShortcuts.removeHandler(for: .clearHistory)
+        toastTask?.cancel()
+        panelToast = nil
+        draggedClipboardItemID = nil
+        searchState.reset()
+        selectedTab = .history
     }
 
     func showToast(_ message: String, systemImage: String = "checkmark.circle.fill") {
         toastTask?.cancel()
         panelToast = PanelToast(message: message, systemImage: systemImage)
-        toastTask = Task { @MainActor in
+        toastTask = Task {
             try? await Task.sleep(for: .milliseconds(1400))
             guard !Task.isCancelled else { return }
             panelToast = nil
         }
     }
 
-    func hidePanel() {
-        previewItem = nil
-        panelToast = nil
-        toastTask?.cancel()
-        draggedClipboardItemID = nil
-        searchState.reset()
-        selectedTab = .history
-        panelController.hidePanel()
+    func moveTab(by offset: Int) {
+        guard let context = modelContainer?.mainContext else { return }
+        let descriptor = FetchDescriptor<Pinboard>(sortBy: [SortDescriptor(\.displayOrder)])
+        let pinboards = (try? context.fetch(descriptor)) ?? []
+        let tabs = [.history] + pinboards.map { PanelTab.pinboard($0.id) }
+
+        let currentIndex = tabs.firstIndex(of: selectedTab) ?? 0
+        selectedTab = tabs[max(0, min(currentIndex + offset, tabs.count - 1))]
     }
 
-    func performPaste(_ item: ClipboardItem) {
-        bumpItemsToTopOfHistory([item])
+    func requestDeleteSelected() {
+        deleteRequestID += 1
+    }
+
+    // MARK: - Pasting
+
+    /// Puts the items on the clipboard without pasting them.
+    func copyToClipboard(_ item: ClipboardItem) {
         clipboardMonitor.skipNextChange()
-        pasteService.paste(item: item)
-        finishPaste()
+        pasteService.write([item])
     }
 
+    /// Pastes the items into the app the user came from and moves them to the top of History.
     func performPaste(_ items: [ClipboardItem]) {
         guard !items.isEmpty else { return }
-        guard items.count > 1 else {
-            performPaste(items[0])
-            return
-        }
-        bumpItemsToTopOfHistory(items)
         clipboardMonitor.skipNextChange()
-        pasteService.pasteItems(items)
-        finishPaste()
-    }
+        pasteService.write(items)
+        if let context = modelContainer?.mainContext {
+            ClipStore.recordPaste(items, in: context)
+        }
 
-    /// Pushes pasted items to the top of History; pinboard clips are added to History as their own copy.
-    private func bumpItemsToTopOfHistory(_ items: [ClipboardItem]) {
-        guard let context = modelContainer?.mainContext else { return }
-        ClipStore.recordPaste(items, in: context)
-    }
-
-    private func finishPaste() {
-        previewItem = nil
-        panelToast = nil
-        toastTask?.cancel()
-        draggedClipboardItemID = nil
-        searchState.reset()
-        selectedTab = .history
-        panelController.hidePanel { [pasteService] in
-            // Paste after the panel fully closes and focus returns to the previous app
-            Task { @MainActor in
+        panelController.hidePanel { [panelController, pasteService] in
+            panelController.returnFocusToPreviousApp()
+            Task {
+                // Give the previous app a moment to become the key app again.
                 try? await Task.sleep(for: .milliseconds(50))
                 pasteService.simulatePasteKeystroke()
             }
         }
     }
 
-    func moveTab(by offset: Int) {
-        guard let container = modelContainer else { return }
-        let context = container.mainContext
-        let descriptor = FetchDescriptor<Pinboard>(sortBy: [SortDescriptor(\.displayOrder)])
-        let pinboards = (try? context.fetch(descriptor)) ?? []
-
-        var tabs: [PanelTab] = [.history]
-        tabs.append(contentsOf: pinboards.map { PanelTab.pinboard($0.id) })
-
-        guard let currentIndex = tabs.firstIndex(of: selectedTab) else {
-            selectedTab = .history
-            return
-        }
-        let nextIndex = max(0, min(currentIndex + offset, tabs.count - 1))
-        guard nextIndex != currentIndex else { return }
-        selectedTab = tabs[nextIndex]
-    }
-
-    var deleteRequestID = 0
-
-    func requestDeleteSelected() {
-        deleteRequestID += 1
-    }
+    // MARK: - Dragging
 
     func finishClipboardDrag() {
         draggedClipboardItemID = nil
         searchState.ensureSelection(itemCount: currentFilteredItems.count)
-        panelController.restoreKeyboardNavigationFocus(activateApp: true)
+        panelController.restoreKeyboardNavigationFocus()
 
-        Task { @MainActor in
+        // The system can move focus once more after the drop animation.
+        Task {
             try? await Task.sleep(for: .milliseconds(80))
-            panelController.restoreKeyboardNavigationFocus(activateApp: true)
-        }
-    }
-
-    var clearHistoryRequested = false
-
-    private func setupHotkey() {
-        KeyboardShortcuts.onKeyDown(for: .toggleHistoryPanel) { [weak self] in
-            Task { @MainActor in
-                self?.togglePanel()
-            }
-        }
-        KeyboardShortcuts.onKeyDown(for: .clearHistory) { [weak self] in
-            Task { @MainActor in
-                guard self?.panelController.isVisible == true else { return }
-                self?.clearHistoryRequested = true
-            }
+            panelController.restoreKeyboardNavigationFocus()
         }
     }
 }

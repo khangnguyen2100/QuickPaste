@@ -16,7 +16,7 @@ struct GeneralSettingsTab: View {
                 }
                 .pickerStyle(.menu)
                 .onChange(of: retention) { _, _ in
-                    appState.clipboardMonitor.purgeExpiredHistory(force: true)
+                    appState.clipboardMonitor.cleanUp(force: true)
                 }
             } footer: {
                 Text("Older clips are removed from history automatically. Pinboard clips are never removed automatically.")
@@ -26,6 +26,8 @@ struct GeneralSettingsTab: View {
 
             Toggle("Launch at Login", isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { _, newValue in
+                    // Reverting after a failure lands here again; without this check it would retry forever.
+                    guard newValue != (SMAppService.mainApp.status == .enabled) else { return }
                     do {
                         if newValue {
                             try SMAppService.mainApp.register()

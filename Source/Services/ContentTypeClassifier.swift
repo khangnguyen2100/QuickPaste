@@ -74,9 +74,7 @@ struct ContentTypeClassifier: Sendable {
         // Plain Text (also handles URLs pasted as text)
         if let text = pasteboard.string(forType: .string), !text.isEmpty {
             if let data = text.data(using: .utf8) {
-                // Check if text is actually a URL
-                if text.utf16.count <= 65_536,
-                   let url = URL(string: text), url.scheme != nil, url.host != nil {
+                if Self.isLink(text) {
                     return ClassifiedContent(contentType: .url, rawData: data, textContent: text)
                 }
                 return ClassifiedContent(contentType: .plainText, rawData: data, textContent: text)
@@ -85,14 +83,26 @@ struct ContentTypeClassifier: Sendable {
 
         return nil
     }
+
+    /// Whether the text is a single URL. `URL(string:)` percent-encodes spaces and line breaks, so a paragraph that
+    /// merely starts with a link would pass without the whitespace check.
+    static func isLink(_ text: String) -> Bool {
+        guard text.utf8.count <= 65_536 else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let url = URL(string: trimmed) else { return false }
+        return url.scheme != nil && url.host?.isEmpty == false
+    }
 }
 
 extension NSColor {
     var hexString: String {
         guard let rgb = usingColorSpace(.sRGB) else { return "#000000" }
-        let r = Int(rgb.redComponent * 255)
-        let g = Int(rgb.greenComponent * 255)
-        let b = Int(rgb.blueComponent * 255)
+        let (r, g, b) = (
+            Int((rgb.redComponent * 255).rounded()),
+            Int((rgb.greenComponent * 255).rounded()),
+            Int((rgb.blueComponent * 255).rounded())
+        )
         return String(format: "#%02X%02X%02X", r, g, b)
     }
 
@@ -101,7 +111,7 @@ extension NSColor {
         guard cleaned.count == 6,
               let rgb = UInt64(cleaned, radix: 16) else { return nil }
         return NSColor(
-            red: CGFloat((rgb >> 16) & 0xFF) / 255,
+            srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
             green: CGFloat((rgb >> 8) & 0xFF) / 255,
             blue: CGFloat(rgb & 0xFF) / 255,
             alpha: 1.0

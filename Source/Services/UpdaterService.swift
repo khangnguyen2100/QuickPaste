@@ -1,32 +1,25 @@
-import Foundation
+import Combine
 import Sparkle
 
 @MainActor
 final class CheckForUpdatesViewModel: ObservableObject {
-    let updaterController: SPUStandardUpdaterController
+    @Published private(set) var canCheckForUpdates = false
 
-    @Published var canCheckForUpdates = false
+    /// Installs new versions in the background, so updating takes no clicks.
+    @Published var installsUpdatesAutomatically: Bool {
+        didSet { updater.automaticallyDownloadsUpdates = installsUpdatesAutomatically }
+    }
 
-    private var observation: NSKeyValueObservation?
+    private let controller: SPUStandardUpdaterController
+    private var updater: SPUUpdater { controller.updater }
 
     init() {
-        updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
-
-        observation = updaterController.updater.observe(
-            \.canCheckForUpdates,
-            options: [.initial, .new]
-        ) { [weak self] updater, _ in
-            Task { @MainActor in
-                self?.canCheckForUpdates = updater.canCheckForUpdates
-            }
-        }
+        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        installsUpdatesAutomatically = controller.updater.automaticallyDownloadsUpdates
+        controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheckForUpdates)
     }
 
     func checkForUpdates() {
-        updaterController.checkForUpdates(nil)
+        controller.checkForUpdates(nil)
     }
 }

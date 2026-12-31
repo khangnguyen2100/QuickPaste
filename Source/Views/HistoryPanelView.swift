@@ -15,43 +15,17 @@ struct HistoryPanelView: View {
                 NavigationBarView()
 
                 ZStack {
-                    // Cards layer
-                    Group {
-                        CardGridView()
-                            .opacity(appState.selectedTab == .history ? 1 : 0)
-                            .allowsHitTesting(appState.selectedTab == .history)
+                    // Hidden with opacity, not removed: recreating it would break @Query updates (see AGENTS.md).
+                    CardGridView()
+                        .opacity(appState.selectedTab == .history ? 1 : 0)
+                        .allowsHitTesting(appState.selectedTab == .history)
 
-                        if case .pinboard(let id) = appState.selectedTab {
-                            PinboardGridView(pinboardId: id)
-                                .id(id)
-                        }
-                    }
-                    .opacity(appState.previewItem == nil ? 1 : 0)
-
-                    // Preview layer (replaces cards)
-                    if let previewItem = appState.previewItem {
-                        PreviewView(
-                            item: previewItem,
-                            onClose: {
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    appState.searchState.selectedIndex = nil
-                                    appState.selectForPreview(nil)
-                                }
-                            },
-                            onPaste: {
-                                appState.performPaste(previewItem)
-                            }
-                        )
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom)),
-                            removal: .opacity.combined(with: .scale(scale: 0.98, anchor: .bottom))
-                        ))
+                    if case .pinboard(let id) = appState.selectedTab {
+                        PinboardGridView(pinboardId: id)
+                            .id(id)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .onChange(of: appState.selectedTab) { _, _ in
-                appState.selectForPreview(nil)
             }
 
             if let toast = appState.panelToast {

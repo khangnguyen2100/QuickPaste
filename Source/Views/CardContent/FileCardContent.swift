@@ -12,8 +12,7 @@ struct FileCardContent: View {
     }
 
     private func loadFileIcon() -> NSImage {
-        if let urlString = String(data: item.rawData, encoding: .utf8),
-           let url = URL(string: urlString) {
+        if let url = item.fileURL {
             return NSWorkspace.shared.icon(forFile: url.path)
         }
         return NSWorkspace.shared.icon(for: .data)
