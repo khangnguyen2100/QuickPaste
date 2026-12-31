@@ -1,27 +1,26 @@
 import AppKit
 
+/// Borderless floating panel that takes keyboard input without activating the app.
 @MainActor
 final class QuickPastePanel: NSPanel {
 
-    init(contentRect: NSRect) {
+    init(contentRect: NSRect, hasShadow: Bool) {
         super.init(
             contentRect: contentRect,
-            styleMask: [.nonactivatingPanel, .fullSizeContentView],
+            styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
             backing: .buffered,
             defer: true
         )
 
         level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        // Not .canJoinAllSpaces: that joins the Spaces of one display only, and a panel that loses a Space never
+        // gets it back by being reopened. .moveToActiveSpace is re-evaluated every time the panel is ordered front.
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         isOpaque = false
         backgroundColor = .clear
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
         isMovableByWindowBackground = false
-        hasShadow = true
-
-        minSize = NSSize(width: 100, height: 200)
-        maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: 800)
+        isReleasedWhenClosed = false
+        self.hasShadow = hasShadow
     }
 
     override var canBecomeKey: Bool { true }

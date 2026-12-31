@@ -23,10 +23,6 @@ enum DesignTokens {
         }
     }
 
-    static func headerColor(for contentType: ContentType, itemColor: String? = nil) -> Color {
-        typeTint(for: contentType, itemColor: itemColor)
-    }
-
     // MARK: - Card
 
     enum Card {
@@ -53,7 +49,6 @@ enum DesignTokens {
     enum Header {
         static let titleFont: Font = .system(size: 12, weight: .semibold)
         static let subtitleFont: Font = .system(size: 11, weight: .regular)
-        static let subtitleOpacity: Double = 0.8
         static let appIconSize: CGFloat = 26
         static let appIconCornerRadius: CGFloat = 6
         static let badgeVerticalPadding: CGFloat = 3
@@ -120,8 +115,6 @@ enum DesignTokens {
         static let tabCornerRadius: CGFloat = 8
         static let activeFont: Font = .system(size: 13, weight: .medium)
         static let inactiveFont: Font = .system(size: 13, weight: .regular)
-        static let dotSize: CGFloat = 8
-        static let searchIconSize: CGFloat = 16
         static let searchWidth: CGFloat = 260
 
         static func activeBackground(for colorScheme: ColorScheme) -> Color {

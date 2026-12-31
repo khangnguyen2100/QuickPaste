@@ -9,6 +9,8 @@ struct ClipboardQuickLookView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var cachedImage: NSImage?
+    @State private var imageByteCount: Int?
+    @State private var imageFailedToLoad = false
     @State private var imageMetadata: (width: Int, height: Int)?
     @State private var showActualSize = false
     @State private var cachedCharCount: Int = 0
@@ -27,17 +29,16 @@ struct ClipboardQuickLookView: View {
         }
         .task(id: item.id) {
             if item.contentType == .image {
-                let image = NSImage(data: item.rawData)
+                let data = await ClipDataLoader.data(for: item)
+                guard !Task.isCancelled else { return }
+                let image = data.flatMap(NSImage.init(data:))
+                imageByteCount = data?.count
+                imageFailedToLoad = image == nil
                 cachedImage = image
                 if let rep = image?.representations.first {
                     imageMetadata = (rep.pixelsWide, rep.pixelsHigh)
                 }
-                cachedCharCount = 0
             } else {
-                cachedImage = nil
-                imageMetadata = nil
-                showActualSize = false
-
                 let text = item.textContent ?? ""
                 let charCount = await Task.detached(priority: .userInitiated) {
                     text.count
@@ -196,18 +197,18 @@ struct ClipboardQuickLookView: View {
             checkerboardBackground
 
             if let cachedImage {
-                ScrollView([.horizontal, .vertical], showsIndicators: showActualSize) {
-                    Image(nsImage: cachedImage)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(
-                            width: showActualSize ? actualWidth(for: cachedImage) : nil,
-                            height: showActualSize ? actualHeight(for: cachedImage) : nil
-                        )
-                        .frame(maxWidth: showActualSize ? nil : .infinity, maxHeight: showActualSize ? nil : .infinity)
-                        .padding(showActualSize ? 24 : 18)
+                let image = Image(nsImage: cachedImage).resizable().aspectRatio(contentMode: .fit)
+                if showActualSize {
+                    ScrollView([.horizontal, .vertical]) {
+                        image
+                            .frame(width: actualWidth(for: cachedImage), height: actualHeight(for: cachedImage))
+                            .padding(24)
+                    }
+                } else {
+                    // Not in a ScrollView: it offers unlimited space, so the image would never shrink to fit.
+                    image.padding(18)
                 }
-            } else {
+            } else if imageFailedToLoad {
                 placeholder(systemImage: "photo", text: "Unable to load image")
             }
         }
@@ -247,13 +248,12 @@ struct ClipboardQuickLookView: View {
 
     private var fileContent: some View {
         let fileIcon: NSImage = {
-            if let urlString = String(data: item.rawData, encoding: .utf8),
-               let url = URL(string: urlString) {
+            if let url = item.fileURL {
                 return NSWorkspace.shared.icon(forFile: url.path)
             }
             return NSWorkspace.shared.icon(for: .data)
         }()
-        let fileName = item.textContent?.components(separatedBy: "/").last ?? "File"
+        let fileName = item.textContent ?? "File"
 
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
@@ -271,7 +271,7 @@ struct ClipboardQuickLookView: View {
                         .font(.system(size: 20, weight: .semibold))
                         .lineLimit(2)
 
-                    Text(item.textContent ?? "")
+                    Text(item.fileURL?.path ?? "")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
@@ -392,11 +392,7 @@ struct ClipboardQuickLookView: View {
     }
 
     private var fileSizeText: String {
-        let kb = item.rawData.count / 1024
-        if kb >= 1024 {
-            return "\(String(format: "%.1f", Double(kb) / 1024))MB"
-        }
-        return "\(kb)KB"
+        imageByteCount.map(ByteCountFormat.string) ?? "Image"
     }
 
     private var borderColor: Color {

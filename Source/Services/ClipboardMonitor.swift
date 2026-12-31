@@ -1,32 +1,37 @@
 import AppKit
 import SwiftData
-import CryptoKit
 
 @MainActor
 @Observable
 final class ClipboardMonitor {
-    private var timer: Timer?
-    private var lastChangeCount: Int = 0
-    private let classifier = ContentTypeClassifier()
-    private var modelContext: ModelContext?
-    private var excludedBundleIds: Set<String> = []
-    private var shouldSkipNextChange: Bool = false
-    @ObservationIgnored private var lastPurgeAt: Date?
+    private(set) var isMonitoring = false
 
-    var isMonitoring: Bool = false
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var lastChangeCount = 0
+    @ObservationIgnored private var modelContext: ModelContext?
+    @ObservationIgnored private var excludedBundleIds: Set<String> = []
+    @ObservationIgnored private var shouldSkipNextChange = false
+    @ObservationIgnored private var lastCleanupAt: Date?
+    private let classifier = ContentTypeClassifier()
+
+    private static let pollInterval: TimeInterval = 0.5
+    private static let cleanupInterval: TimeInterval = 3600
 
     func start(modelContext: ModelContext) {
+        stop()
         self.modelContext = modelContext
         lastChangeCount = NSPasteboard.general.changeCount
+        // A skip requested while paused refers to a change that is already behind us.
+        shouldSkipNextChange = false
         loadExcludedApps()
-        purgeExpiredHistory(force: true)
+        cleanUp(force: true)
         isMonitoring = true
 
-        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.poll()
-            }
+        let timer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
         }
+        timer.tolerance = Self.pollInterval / 5
+        self.timer = timer
     }
 
     func stop() {
@@ -36,105 +41,64 @@ final class ClipboardMonitor {
     }
 
     func toggle() {
-        if isMonitoring { stop() } else if let ctx = modelContext { start(modelContext: ctx) }
+        if isMonitoring {
+            stop()
+        } else if let modelContext {
+            start(modelContext: modelContext)
+        }
     }
 
-    private func poll() {
-        let pasteboard = NSPasteboard.general
-        let currentCount = pasteboard.changeCount
-
-        guard currentCount != lastChangeCount else { return }
-        lastChangeCount = currentCount
-
-        if shouldSkipNextChange {
-            shouldSkipNextChange = false
-            return
-        }
-
-        // Check excluded apps
-        if let frontApp = NSWorkspace.shared.frontmostApplication,
-           let bundleId = frontApp.bundleIdentifier,
-           excludedBundleIds.contains(bundleId) {
-            return
-        }
-
-        guard let content = classifier.classify(pasteboard) else { return }
-
-        let hash = SHA256.hash(data: content.rawData)
-            .compactMap { String(format: "%02x", $0) }
-            .joined()
-
-        // Duplicate check within last 10 seconds
-        if isDuplicate(hash: hash) { return }
-
-        let sourceApp = NSWorkspace.shared.frontmostApplication
-        let item = ClipboardItem(
-            contentType: content.contentType,
-            rawData: content.rawData,
-            textContent: content.textContent,
-            sourceAppName: sourceApp?.localizedName,
-            sourceAppBundleId: sourceApp?.bundleIdentifier,
-            contentHash: hash
-        )
-
-        // Generate thumbnail for images
-        if content.contentType == .image {
-            item.thumbnailData = generateThumbnail(from: content.rawData)
-        }
-
-        modelContext?.insert(item)
-        try? modelContext?.save()
-        purgeExpiredHistory()
-    }
-
-    func purgeExpiredHistory(force: Bool = false) {
-        guard let modelContext else { return }
-        let now = Date()
-        if !force, let lastPurgeAt, now.timeIntervalSince(lastPurgeAt) < 3600 { return }
-        lastPurgeAt = now
-        guard let cutoff = HistoryRetention.current().cutoff(from: now) else { return }
-        ClipStore.purgeHistory(olderThan: cutoff, in: modelContext)
-    }
-
-    private func isDuplicate(hash: String) -> Bool {
-        guard let modelContext else { return false }
-        let tenSecondsAgo = Date().addingTimeInterval(-10)
-        let predicate = #Predicate<ClipboardItem> { item in
-            item.isInHistory == true && item.contentHash == hash && item.copiedAt > tenSecondsAgo
-        }
-        let descriptor = FetchDescriptor<ClipboardItem>(predicate: predicate)
-        let count = (try? modelContext.fetchCount(descriptor)) ?? 0
-        return count > 0
-    }
-
-    private func generateThumbnail(from data: Data) -> Data? {
-        guard let image = NSImage(data: data) else { return nil }
-        let maxSize: CGFloat = 320
-        let size = image.size
-        let scale = min(maxSize / size.width, maxSize / size.height, 1.0)
-        let newSize = NSSize(width: size.width * scale, height: size.height * scale)
-
-        let thumbnail = NSImage(size: newSize)
-        thumbnail.lockFocus()
-        image.draw(in: NSRect(origin: .zero, size: newSize))
-        thumbnail.unlockFocus()
-
-        guard let tiffData = thumbnail.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiffData),
-              let pngData = bitmap.representation(using: .png, properties: [:]) else {
-            return nil
-        }
-        return pngData
-    }
-
+    /// Call right before writing to the pasteboard so QuickPaste doesn't record its own paste.
     func skipNextChange() {
         shouldSkipNextChange = true
     }
 
     func loadExcludedApps() {
         guard let modelContext else { return }
-        let descriptor = FetchDescriptor<ExcludedApp>()
-        let apps = (try? modelContext.fetch(descriptor)) ?? []
+        let apps = (try? modelContext.fetch(FetchDescriptor<ExcludedApp>())) ?? []
         excludedBundleIds = Set(apps.map(\.bundleId))
+    }
+
+    /// Removes expired history and leftover temporary images, at most once an hour unless forced.
+    func cleanUp(force: Bool = false) {
+        guard let modelContext else { return }
+        let now = Date()
+        if !force, let lastCleanupAt, now.timeIntervalSince(lastCleanupAt) < Self.cleanupInterval { return }
+        lastCleanupAt = now
+
+        let imageCutoff = now.addingTimeInterval(-Self.cleanupInterval)
+        Task.detached(priority: .utility) { TemporaryImageStore.shared.removeFiles(olderThan: imageCutoff) }
+
+        if let cutoff = HistoryRetention.current().cutoff(from: now) {
+            ClipStore.purgeHistory(olderThan: cutoff, in: modelContext)
+        }
+    }
+
+    private func poll() {
+        let pasteboard = NSPasteboard.general
+        let changeCount = pasteboard.changeCount
+        guard changeCount != lastChangeCount else { return }
+        lastChangeCount = changeCount
+
+        if shouldSkipNextChange {
+            shouldSkipNextChange = false
+            return
+        }
+
+        let sourceApp = NSWorkspace.shared.frontmostApplication
+        if let bundleId = sourceApp?.bundleIdentifier, excludedBundleIds.contains(bundleId) { return }
+        guard let content = classifier.classify(pasteboard) else { return }
+
+        let appName = sourceApp?.localizedName
+        let bundleId = sourceApp?.bundleIdentifier
+        let capturedAt = Date()
+        Task {
+            let capture = await Task.detached(priority: .userInitiated) {
+                ClipCapture(content: content, sourceAppName: appName, sourceAppBundleId: bundleId, capturedAt: capturedAt)
+            }.value
+            guard let modelContext else { return }
+            ClipStore.insert(capture, in: modelContext)
+            cleanUp()
+        }
     }
 }

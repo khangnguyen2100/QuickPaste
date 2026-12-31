@@ -5,14 +5,13 @@ struct ClipboardCardView: View {
     let item: ClipboardItem
     var isSelected: Bool = false
     var searchText: String = ""
-    var cardWidth: CGFloat = 190
-    var cardHeight: CGFloat = 240
+    let size: CGSize
     var pinboards: [Pinboard] = []
-    var enableDrag: Bool = true
-    var showsManagementMenu: Bool = true
-    let onSelect: (ClipboardItem) -> Void
-    let onPaste: (ClipboardItem) -> Void
-    var onDelete: (() -> Void)? = nil
+    /// Provides dragging and the context menu. Pinboards turn this off and add their own.
+    var isManaged: Bool = true
+    let onSelect: () -> Void
+    let onPaste: () -> Void
+    var onDelete: () -> Void = {}
 
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
@@ -20,6 +19,7 @@ struct ClipboardCardView: View {
     @State private var isHovered = false
     @State private var isRenaming = false
     @State private var renameText = ""
+    @State private var imageByteCount: Int?
 
     var body: some View {
         if item.isDeleted || item.modelContext == nil {
@@ -35,19 +35,19 @@ struct ClipboardCardView: View {
             isHovered = hovering
         }
         .onTapGesture(count: 2) {
-            onPaste(item)
+            onPaste()
         }
         .onTapGesture(count: 1) {
-            onSelect(item)
+            onSelect()
         }
-        .optionalDrag(enabled: enableDrag) {
+        .optionalDrag(enabled: isManaged) {
             appState.draggedClipboardItemID = item.id
             return item.dragProvider()
         } preview: {
             dragPreview
         }
-        .optionalContextMenu(enabled: showsManagementMenu) {
-            Button("Paste") { onPaste(item) }
+        .optionalContextMenu(enabled: isManaged) {
+            Button("Paste") { onPaste() }
             Divider()
             Button("Rename") {
                 renameText = item.userTitle ?? ""
@@ -58,7 +58,7 @@ struct ClipboardCardView: View {
                     ForEach(pinboards) { pinboard in
                         let alreadyAdded = ClipStore.pinboard(pinboard, containsContentHash: item.contentHash)
                         Button {
-                            addToPinboard(pinboard)
+                            ClipStore.add(item, to: pinboard, in: modelContext)
                         } label: {
                             if alreadyAdded {
                                 Label(pinboard.name, systemImage: "checkmark")
@@ -71,10 +71,11 @@ struct ClipboardCardView: View {
                 }
             }
             Divider()
-            Button("Delete Clip", role: .destructive) {
-                deleteItem()
-                onDelete?()
-            }
+            Button("Delete Clip", role: .destructive, action: onDelete)
+        }
+        .task(id: item.id) {
+            guard item.contentType == .image else { return }
+            imageByteCount = await ClipDataLoader.byteCount(for: item)
         }
         .alert("Rename", isPresented: $isRenaming) {
             TextField("Card name", text: $renameText)
@@ -98,7 +99,7 @@ struct ClipboardCardView: View {
         .padding(.top, DesignTokens.Card.topPadding)
         .padding(.horizontal, DesignTokens.Card.horizontalPadding)
         .padding(.bottom, 8)
-        .frame(width: cardWidth, height: cardHeight)
+        .frame(width: size.width, height: size.height)
         .background(cardFillColor)
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Card.cornerRadius, style: .continuous))
         .overlay(
@@ -179,7 +180,6 @@ struct ClipboardCardView: View {
 
     // MARK: - Footer View (Badge Style)
 
-    @ViewBuilder
     private var footerView: some View {
         HStack(spacing: 6) {
             Text(footerInfo)
@@ -213,8 +213,7 @@ struct ClipboardCardView: View {
         case .fileURL:
             return "File"
         case .image:
-            let kb = item.rawData.count / 1024
-            return "\(kb) KB"
+            return imageByteCount.map(ByteCountFormat.string) ?? "Image"
         case .color:
             return item.textContent ?? ""
         }
@@ -276,14 +275,6 @@ struct ClipboardCardView: View {
         case .unknown:
             TextCardContent(item: item, searchText: searchText)
         }
-    }
-
-    private func addToPinboard(_ pinboard: Pinboard) {
-        ClipStore.add(item, to: pinboard, in: modelContext)
-    }
-
-    private func deleteItem() {
-        ClipStore.deleteHistoryItems([item], in: modelContext)
     }
 }
 

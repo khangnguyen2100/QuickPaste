@@ -1,3 +1,4 @@
+import KeyboardShortcuts
 import SwiftUI
 import SwiftData
 
@@ -50,7 +51,7 @@ struct MenuBarContentView: View {
                 HStack {
                     Text("Open History")
                     Spacer()
-                    Text("\u{21E7}\u{2318}V")
+                    Text(KeyboardShortcuts.getShortcut(for: .toggleHistoryPanel)?.description ?? "")
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -93,8 +94,7 @@ struct MenuBarItemRow: View {
 
     var body: some View {
         Button {
-            appState.clipboardMonitor.skipNextChange()
-            appState.pasteService.paste(item: item)
+            appState.copyToClipboard(item)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: item.contentType.systemImage)

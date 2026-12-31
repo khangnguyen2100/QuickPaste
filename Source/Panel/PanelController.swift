@@ -2,486 +2,350 @@ import AppKit
 import SwiftUI
 import SwiftData
 
+/// Shows and hides the history panel and its Quick Look overlay, and routes their mouse and keyboard events.
 @MainActor
-@Observable
 final class PanelController {
-    private var panel: QuickPastePanel?
-    private var quickLookPanel: ClipboardQuickLookPanel?
-    private var quickLookItem: ClipboardItem?
-    private(set) var isVisible: Bool = false
-    private var clickMonitor: Any?
-    private var mouseMonitor: Any?
-    private var keyMonitor: Any?
+    /// Called once whenever the panel starts hiding, whatever caused it.
     var onPanelWillHide: (() -> Void)?
-    weak var appState: AppState?
 
-    private let baseHeight: CGFloat = 280
-    private let minimumPanelWidth: CGFloat = 720
-    private let maximumScreenWidthRatio: CGFloat = 0.95
+    private weak var appState: AppState?
+    private var panel: QuickPastePanel?
+    private var contentView: NSView?
+    private var presentation = PanelPresentation()
+    private var hideCompletions: [@MainActor () -> Void] = []
+    private let monitors = PanelEventMonitors()
+    private var previousApp: NSRunningApplication?
+
+    private var quickLookPanel: QuickPastePanel?
+    private var quickLookItem: ClipboardItem?
+
+    var isVisible: Bool { presentation.isVisible }
+
+    /// The screen to open on. By default the one with keyboard focus, which is where a paste would land.
+    private let targetScreen: @MainActor () -> NSScreen?
+
+    init(targetScreen: @escaping @MainActor () -> NSScreen? = { NSScreen.main ?? NSScreen.screens.first }) {
+        self.targetScreen = targetScreen
+        observeDisplayChanges()
+    }
+
+    // MARK: - Showing
 
     func toggle(modelContainer: ModelContainer, appState: AppState) {
-        if isVisible {
-            hidePanel()
-        } else {
-            showPanel(modelContainer: modelContainer, appState: appState)
+        let action = PanelPresentation.toggleAction(
+            isVisible: isVisible,
+            isOnActiveSpace: panel?.isOnActiveSpace == true,
+            isOnTargetScreen: panel?.screen == targetScreen()
+        )
+        switch action {
+        case .show: showPanel(modelContainer: modelContainer, appState: appState)
+        case .hide: hidePanel()
         }
     }
 
+    /// Opens the panel on the active screen and Space, moving it there if it is already open somewhere else.
     func showPanel(modelContainer: ModelContainer, appState: AppState) {
-        guard !isVisible else { return }
+        guard let screen = targetScreen() else { return }
+        let wasVisible = isVisible
         self.appState = appState
-        appState.selectedTab = .history
 
-        let screen = NSScreen.main ?? NSScreen.screens.first!
-        let screenFrame = screen.visibleFrame
-        let itemCount = visibleItemCount(modelContainer: modelContainer, selectedTab: appState.selectedTab)
-        let endFrame = panelFrame(in: screenFrame, itemCount: itemCount, y: screenFrame.origin.y)
-        let startFrame = endFrame.offsetBy(dx: 0, dy: -endFrame.height)
-
-        if panel == nil {
-            panel = QuickPastePanel(contentRect: startFrame)
-
-            let hostingView = NSHostingView(
-                rootView: HistoryPanelView()
-                    .environment(appState)
-                    .modelContainer(modelContainer)
-            )
-            panel?.contentView = hostingView
+        let frame = PanelGeometry.panelFrame(in: screen.visibleFrame)
+        let panel = self.panel ?? makePanel(frame: frame, modelContainer: modelContainer, appState: appState)
+        if wasVisible {
+            closeQuickLook()
+            panel.orderOut(nil)
         } else {
-            panel?.setFrame(startFrame, display: false)
+            rememberPreviousApp()
         }
 
-        panel?.orderFrontRegardless()
-        panel?.makeKey()
-        panel?.makeFirstResponder(nil)
-        panel?.contentView?.layoutSubtreeIfNeeded()
-        panel?.displayIfNeeded()
+        presentation.show()
+        hideCompletions = []
 
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel?.animator().setFrame(endFrame, display: true)
-        }
+        panel.setFrame(frame, display: false)
+        contentView?.frame = PanelGeometry.hiddenContentFrame(in: NSRect(origin: .zero, size: frame.size))
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        panel.makeFirstResponder(nil)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        slideContent(toVisible: true) { [weak panel] in panel?.invalidateShadow() }
 
-        isVisible = true
-        appState.markPanelPresented()
-        installClickMonitor()
-        installMouseMonitor()
-        installKeyMonitor()
+        appState.panelDidShow()
+        monitors.start(
+            onMouseOutsideApp: { [weak self] in self?.handleMouseOutsideApp($0) },
+            onMouseInApp: { [weak self] in self?.handleMouseInApp($0) },
+            onKeyDown: { [weak self] in self?.handleKeyDown($0) ?? false }
+        )
     }
 
-    func resizeToContentItemCount(_ itemCount: Int, animated: Bool = true) {
-        guard isVisible, let panel else { return }
+    private func makePanel(frame: NSRect, modelContainer: ModelContainer, appState: AppState) -> QuickPastePanel {
+        let panel = QuickPastePanel(contentRect: frame, hasShadow: true)
+        let content = NSHostingView(
+            rootView: HistoryPanelView()
+                .environment(appState)
+                .modelContainer(modelContainer)
+        )
+        // The content slides inside a fixed container; see PanelGeometry.hiddenContentFrame.
+        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        container.clipsToBounds = true
+        content.sizingOptions = []
+        content.frame = container.bounds
+        content.autoresizingMask = [.width, .height]
+        container.addSubview(content)
+        panel.contentView = container
 
-        let screen = panel.screen ?? NSScreen.main ?? NSScreen.screens.first!
-        let screenFrame = screen.visibleFrame
-        let targetFrame = panelFrame(in: screenFrame, itemCount: itemCount, y: panel.frame.origin.y)
+        self.panel = panel
+        contentView = content
+        return panel
+    }
 
-        guard abs(panel.frame.width - targetFrame.width) > 1 ||
-              abs(panel.frame.origin.x - targetFrame.origin.x) > 1 else {
+    // MARK: - Hiding
+
+    /// `completion` runs once the panel is off screen, or right away if it already is.
+    func hidePanel(animated: Bool = true, completion: (@MainActor () -> Void)? = nil) {
+        guard let panel, presentation.phase != .hidden else {
+            completion?()
             return
         }
+        if let completion { hideCompletions.append(completion) }
+        guard let token = presentation.beginHide() else { return }
+
+        monitors.stop()
+        panel.makeFirstResponder(nil)
+        closeQuickLook()
+        onPanelWillHide?()
 
         if animated {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(targetFrame, display: true)
-            }
+            slideContent(toVisible: false) { [weak self] in self?.finishHide(token) }
         } else {
-            panel.setFrame(targetFrame, display: true)
+            finishHide(token)
         }
     }
 
-    func restoreKeyboardNavigationFocus(activateApp: Bool = false) {
-        guard isVisible, let panel else { return }
-        if activateApp {
-            NSApp.activate(ignoringOtherApps: true)
+    private func finishHide(_ token: Int) {
+        guard presentation.finishHide(token) else { return }
+        panel?.orderOut(nil)
+        let completions = hideCompletions
+        hideCompletions = []
+        completions.forEach { $0() }
+    }
+
+    private func slideContent(toVisible visible: Bool, completion: @escaping @MainActor () -> Void) {
+        guard let contentView, let bounds = panel?.contentView?.bounds else {
+            completion()
+            return
         }
-        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.15
+            context.timingFunction = CAMediaTimingFunction(name: visible ? .easeOut : .easeIn)
+            contentView.animator().frame = visible ? bounds : PanelGeometry.hiddenContentFrame(in: bounds)
+        }, completionHandler: {
+            Task { @MainActor in completion() }
+        })
+    }
+
+    private func observeDisplayChanges() {
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hidePanel(animated: false) }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.panel?.isOnActiveSpace == false else { return }
+                self.hidePanel(animated: false)
+            }
+        }
+    }
+
+    // MARK: - Focus
+
+    func restoreKeyboardNavigationFocus() {
+        guard isVisible, let panel else { return }
+        NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(nil)
     }
 
-    func hidePanel(completion: (@MainActor () -> Void)? = nil) {
-        guard isVisible, let panel else {
-            completion?()
-            return
-        }
-        panel.makeFirstResponder(nil)
-        onPanelWillHide?()
-        hideQuickLook()
-
-        let screenFrame = (NSScreen.main ?? NSScreen.screens.first!).visibleFrame
-        let panelHeight = panel.frame.height
-
-        let offscreenFrame = NSRect(
-            x: panel.frame.origin.x,
-            y: screenFrame.origin.y - panelHeight,
-            width: panel.frame.width,
-            height: panelHeight
-        )
-
-        removeClickMonitor()
-        removeMouseMonitor()
-        removeKeyMonitor()
-
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.15
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().setFrame(offscreenFrame, display: true)
-        }, completionHandler: { [weak self] in
-            Task { @MainActor in
-                panel.orderOut(nil)
-                self?.isVisible = false
-                completion?()
-            }
-        })
+    private func rememberPreviousApp() {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        previousApp = frontmost == .current ? nil : frontmost
     }
 
-    // MARK: - Click Monitor (dismiss on outside click)
-
-    private func installClickMonitor() {
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp]
-        ) { [weak self] event in
-            Task { @MainActor in
-                guard let self, self.isVisible else { return }
-                if event.type == .leftMouseUp, self.appState?.draggedClipboardItemID != nil {
-                    self.appState?.finishClipboardDrag()
-                    return
-                }
-                if let panel = self.panel,
-                   !panel.frame.contains(NSEvent.mouseLocation) {
-                    self.hidePanel()
-                }
-            }
-        }
+    /// Hands focus back if something (such as a drag onto a pinboard) activated QuickPaste while the panel was open.
+    func returnFocusToPreviousApp() {
+        guard NSApp.isActive, let previousApp, !previousApp.isTerminated else { return }
+        NSApp.yieldActivation(to: previousApp)
+        previousApp.activate()
     }
 
-    private func removeClickMonitor() {
-        if let monitor = clickMonitor {
-            NSEvent.removeMonitor(monitor)
-            clickMonitor = nil
-        }
-    }
+    // MARK: - Mouse
 
-    // MARK: - Mouse Monitor (release search focus before card clicks)
-
-    private func installMouseMonitor() {
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .leftMouseUp]
-        ) { [weak self] event in
-            MainActor.assumeIsolated { [weak self] in
-                guard let self else { return }
-                if event.type == .leftMouseUp, self.appState?.draggedClipboardItemID != nil {
-                    self.appState?.finishClipboardDrag()
-                } else {
-                    self.releaseTextFocusIfNeeded(for: event)
-                }
-            }
-            return event
-        }
-    }
-
-    private func removeMouseMonitor() {
-        if let monitor = mouseMonitor {
-            NSEvent.removeMonitor(monitor)
-            mouseMonitor = nil
-        }
-    }
-
-    private func releaseTextFocusIfNeeded(for event: NSEvent) {
+    private func handleMouseOutsideApp(_ type: NSEvent.EventType) {
         guard isVisible, let panel else { return }
-
-        let screenPoint = NSEvent.mouseLocation
-        guard panel.frame.contains(screenPoint) else { return }
-
-        if isTextInputFocused(in: panel),
-           !eventHitsTextInput(event, in: panel) {
-            panel.makeFirstResponder(nil)
+        if finishDragIfNeeded(type) { return }
+        if !panel.frame.contains(NSEvent.mouseLocation) {
+            hidePanel()
         }
     }
 
-    private func isTextInputFocused(in panel: NSPanel) -> Bool {
-        guard let firstResponder = panel.firstResponder else { return false }
-        return firstResponder is NSTextView || firstResponder is NSTextField
+    private func handleMouseInApp(_ event: NSEvent) {
+        if finishDragIfNeeded(event.type) { return }
+        releaseTextFocusIfNeeded(for: event)
+    }
+
+    private func finishDragIfNeeded(_ type: NSEvent.EventType) -> Bool {
+        guard type == .leftMouseUp, let appState, appState.draggedClipboardItemID != nil else { return false }
+        appState.finishClipboardDrag()
+        return true
+    }
+
+    /// Clicking a card ends search editing, so the arrow keys move the selection again.
+    private func releaseTextFocusIfNeeded(for event: NSEvent) {
+        guard isVisible, let panel, event.window === panel,
+              isEditingText, !eventHitsTextInput(event, in: panel) else { return }
+        panel.makeFirstResponder(nil)
+    }
+
+    private var isEditingText: Bool {
+        Self.isTextInput(panel?.firstResponder)
+    }
+
+    private static func isTextInput(_ responder: NSResponder?) -> Bool {
+        responder is NSTextView || responder is NSTextField
     }
 
     private func eventHitsTextInput(_ event: NSEvent, in panel: NSPanel) -> Bool {
-        guard let contentView = panel.contentView else { return false }
-        let locationInContent = contentView.convert(event.locationInWindow, from: nil)
-        guard let hitView = contentView.hitTest(locationInContent) else { return false }
-
-        var view: NSView? = hitView
+        // The container is the window's root content view, so window and container coordinates match.
+        var view = panel.contentView?.hitTest(event.locationInWindow)
         while let current = view {
-            if current is NSTextField || current is NSTextView {
-                return true
-            }
+            if Self.isTextInput(current) { return true }
             view = current.superview
         }
         return false
     }
 
-    // MARK: - Key Monitor (arrow keys, space, esc, return)
-
-    private func installKeyMonitor() {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let handled: Bool = MainActor.assumeIsolated { [weak self] in
-                guard let self else { return false }
-                return self.handleKeyDown(event)
-            }
-            return handled ? nil : event
-        }
-    }
+    // MARK: - Keyboard
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
-        guard isVisible else { return false }
+        guard isVisible, panel?.isKeyWindow == true || quickLookPanel?.isKeyWindow == true else { return false }
 
-        let ownsKeyWindow = (panel?.isKeyWindow == true) || (quickLookPanel?.isKeyWindow == true)
-        guard ownsKeyWindow else { return false }
+        let command = PanelKeyCommand(keyCode: event.keyCode, modifiers: event.modifierFlags)
 
-        let keyCode = event.keyCode
-        let modifiers = event.modifierFlags
-
-        if quickLookPanel != nil {
-            return processKey(keyCode, modifiers: modifiers)
-        }
-
-        let textFieldFocused: Bool = {
-            guard let firstResponder = panel?.firstResponder else { return false }
-            return firstResponder is NSTextView || firstResponder is NSTextField
-        }()
-
-        if textFieldFocused {
-            switch keyCode {
-            case 53, 123, 124, 36:
-                return processKey(keyCode, modifiers: modifiers)
-            default:
-                return false
+        if quickLookPanel == nil {
+            if isEditingText {
+                guard let command, command.worksWhileEditingText else { return false }
+                return perform(command)
+            }
+            if PanelKeyCommand.startsSearch(
+                charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+                modifiers: event.modifierFlags
+            ), let characters = event.characters, !characters.isEmpty {
+                appState?.searchState.beginSearch(with: characters)
+                return true
             }
         }
 
-        // When the search field isn't focused, typing a normal character auto-focuses it and inserts the input.
-        if isTypingKey(event), let characters = event.characters, !characters.isEmpty {
-            appState?.searchState.beginSearch(with: characters)
-            return true
-        }
-
-        return processKey(keyCode, modifiers: modifiers)
+        guard let command else { return false }
+        return perform(command)
     }
 
-    /// Determines whether the input is a normal character that should start a search (excludes Space/modifier combos/control characters).
-    private func isTypingKey(_ event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection([.command, .control, .option]).isEmpty == false {
-            return false
-        }
-        guard let scalars = event.charactersIgnoringModifiers?.unicodeScalars,
-              scalars.count == 1,
-              let scalar = scalars.first else {
-            return false
-        }
-        let allowed = CharacterSet.alphanumerics
-            .union(.punctuationCharacters)
-            .union(.symbols)
-        return allowed.contains(scalar)
-    }
-
-    private func processKey(_ keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard let appState, isVisible else { return false }
+    /// Returns false when the command doesn't apply right now, so the key goes through to the views.
+    private func perform(_ command: PanelKeyCommand) -> Bool {
+        guard let appState else { return false }
         let items = appState.currentFilteredItems
-        let maxIndex = items.count - 1
 
-        // Cmd+←/→ : move between Pinboard tabs
-        if modifiers.contains(.command), keyCode == 123 || keyCode == 124 {
-            appState.moveTab(by: keyCode == 124 ? 1 : -1)
+        switch command {
+        case .switchTab(let offset):
+            closeQuickLook()
+            appState.moveTab(by: offset)
             return true
-        }
 
-        let extendSelection = modifiers.contains(.shift)
+        case .moveSelection(let offset, let extend):
+            appState.searchState.moveSelection(by: offset, maxIndex: items.count - 1, extend: extend)
+            if quickLookPanel != nil, let item = selectedItem(in: items) {
+                showQuickLook(item)
+            }
+            return true
 
-        switch keyCode {
-        case 51, 117: // Delete / Forward Delete - delete selected items
-            if quickLookPanel != nil { return false }
+        case .deleteSelection:
+            guard quickLookPanel == nil else { return false }
             appState.requestDeleteSelected()
             return true
 
-        case 53: // Escape
+        case .toggleQuickLook:
             if quickLookPanel != nil {
-                hideQuickLook()
+                closeQuickLook()
                 return true
             }
-            if appState.previewItem != nil {
-                appState.searchState.selectedIndex = nil
-                appState.selectForPreview(nil)
-                return true
-            }
-            if appState.searchState.isActive {
-                appState.searchState.reset()
-                return true
-            }
-            if appState.selectedTab != .history {
-                appState.selectedTab = .history
-                return true
-            }
-            appState.hidePanel()
+            guard let item = selectedItem(in: items) else { return false }
+            showQuickLook(item)
             return true
 
-        case 123: // Left arrow
-            appState.searchState.moveSelection(by: -1, maxIndex: maxIndex, extend: extendSelection)
-            if let idx = appState.searchState.selectedIndex, idx < items.count {
-                if quickLookPanel != nil {
-                    updateQuickLook(for: items[idx])
-                } else if appState.previewItem != nil {
-                    appState.previewItem = items[idx]
-                }
+        case .paste:
+            if let quickLookItem {
+                appState.performPaste([quickLookItem])
+                return true
             }
+            let selected = MultiPastePlanner.orderedIndices(appState.searchState.selectedIndices)
+                .filter(items.indices.contains)
+                .map { items[$0] }
+            guard !selected.isEmpty else { return false }
+            appState.performPaste(selected)
             return true
 
-        case 124: // Right arrow
-            appState.searchState.moveSelection(by: 1, maxIndex: maxIndex, extend: extendSelection)
-            if let idx = appState.searchState.selectedIndex, idx < items.count {
-                if quickLookPanel != nil {
-                    updateQuickLook(for: items[idx])
-                } else if appState.previewItem != nil {
-                    appState.previewItem = items[idx]
-                }
-            }
+        case .dismiss:
+            dismissTopmostLayer(appState)
             return true
-
-        case 49: // Space - toggle preview
-            if quickLookPanel != nil {
-                hideQuickLook()
-                return true
-            }
-            if appState.previewItem != nil {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    appState.selectForPreview(nil)
-                }
-                return true
-            }
-            if let idx = appState.searchState.selectedIndex, idx < items.count {
-                let item = items[idx]
-                showQuickLook(item: item)
-                return true
-            }
-            return false
-
-        case 36: // Return - paste
-            if let item = quickLookItem {
-                appState.performPaste(item)
-                return true
-            }
-
-            let selectedItems = MultiPastePlanner.orderedIndices(appState.searchState.selectedIndices)
-                .compactMap { $0 < items.count ? items[$0] : nil }
-            if selectedItems.count > 1 {
-                appState.performPaste(selectedItems)
-                return true
-            }
-            guard let idx = appState.searchState.selectedIndex,
-                  idx < items.count else { return false }
-            appState.performPaste(items[idx])
-            return true
-
-        default:
-            return false
         }
     }
 
-    // MARK: - Clipboard Quick Look
-
-    private func showQuickLook(item: ClipboardItem) {
-        guard let appState else { return }
-
-        appState.selectForPreview(nil)
-        quickLookItem = item
-
-        let screen = NSScreen.main ?? NSScreen.screens.first!
-        let screenFrame = screen.visibleFrame
-
-        let panel: ClipboardQuickLookPanel
-        if let existing = quickLookPanel {
-            panel = existing
-            panel.setFrame(screenFrame, display: false)
+    /// Escape backs out one step at a time: Quick Look, then search, then the pinboard, then the panel.
+    private func dismissTopmostLayer(_ appState: AppState) {
+        if quickLookPanel != nil {
+            closeQuickLook()
+        } else if appState.searchState.isActive {
+            appState.searchState.reset()
+        } else if appState.selectedTab != .history {
+            appState.selectedTab = .history
         } else {
-            panel = ClipboardQuickLookPanel(contentRect: screenFrame)
-            quickLookPanel = panel
+            hidePanel()
         }
+    }
 
-        panel.contentView = NSHostingView(
+    private func selectedItem(in items: [ClipboardItem]) -> ClipboardItem? {
+        guard let index = appState?.searchState.selectedIndex, items.indices.contains(index) else { return nil }
+        return items[index]
+    }
+
+    // MARK: - Quick Look
+
+    private func showQuickLook(_ item: ClipboardItem) {
+        guard let appState, let screen = panel?.screen ?? targetScreen() else { return }
+
+        let quickLook = quickLookPanel ?? QuickPastePanel(contentRect: screen.visibleFrame, hasShadow: false)
+        quickLook.setFrame(screen.visibleFrame, display: false)
+        quickLook.contentView = NSHostingView(
             rootView: ClipboardQuickLookView(
                 item: item,
-                shelfHeight: baseHeight,
-                onClose: { [weak self] in
-                    self?.hideQuickLook()
-                },
-                onPaste: { [weak appState] in
-                    appState?.performPaste(item)
-                }
+                shelfHeight: PanelGeometry.height,
+                onClose: { [weak self] in self?.closeQuickLook() },
+                onPaste: { [weak appState] in appState?.performPaste([item]) }
             )
-            .environment(appState)
         )
-
-        panel.orderFrontRegardless()
-        panel.makeKey()
+        quickLookPanel = quickLook
+        quickLookItem = item
+        quickLook.orderFrontRegardless()
+        quickLook.makeKey()
     }
 
-    private func updateQuickLook(for item: ClipboardItem) {
-        guard quickLookPanel != nil else { return }
-        showQuickLook(item: item)
-    }
-
-    private func hideQuickLook() {
-        quickLookPanel?.orderOut(nil)
-        quickLookPanel = nil
+    private func closeQuickLook() {
+        guard let quickLookPanel else { return }
+        quickLookPanel.orderOut(nil)
+        self.quickLookPanel = nil
         quickLookItem = nil
-        panel?.makeKey()
-    }
-
-    private func removeKeyMonitor() {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
-        }
-    }
-
-    private func visibleItemCount(modelContainer: ModelContainer, selectedTab: PanelTab) -> Int {
-        let context = modelContainer.mainContext
-
-        switch selectedTab {
-        case .history:
-            let descriptor = FetchDescriptor<ClipboardItem>()
-            return (try? context.fetchCount(descriptor)) ?? 0
-
-        case .pinboard(let pinboardId):
-            var descriptor = FetchDescriptor<Pinboard>(
-                predicate: #Predicate { pinboard in
-                    pinboard.id == pinboardId
-                }
-            )
-            descriptor.fetchLimit = 1
-            guard let pinboard = try? context.fetch(descriptor).first else { return 0 }
-            return pinboard.entries.filter { !$0.isDeleted && $0.clipboardItem != nil }.count
-        }
-    }
-
-    private func panelFrame(in screenFrame: NSRect, itemCount: Int, y: CGFloat) -> NSRect {
-        let panelWidth = targetPanelWidth(for: itemCount, screenWidth: screenFrame.width)
-        let panelX = screenFrame.midX - panelWidth / 2
-
-        return NSRect(
-            x: panelX,
-            y: y,
-            width: panelWidth,
-            height: baseHeight
-        )
-    }
-
-    private func targetPanelWidth(for itemCount: Int, screenWidth: CGFloat) -> CGFloat {
-        // Panel width is a consistent ratio of the screen across all screen sizes.
-        let screenMaxWidth = max(360, screenWidth - 48)
-        let ratioWidth = screenWidth * maximumScreenWidthRatio
-        return min(screenMaxWidth, max(minimumPanelWidth, ratioWidth))
+        if isVisible { panel?.makeKey() }
     }
 }

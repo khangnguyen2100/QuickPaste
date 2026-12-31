@@ -43,12 +43,7 @@ struct NavigationBarView: View {
             Button("Cancel", role: .cancel) { newPinboardName = "" }
             Button("Create") { createPinboard() }
         }
-        .onChange(of: appState.clearHistoryRequested) { _, newValue in
-            if newValue {
-                appState.clearHistoryRequested = false
-                requestClearHistory()
-            }
-        }
+        .onChange(of: appState.clearHistoryRequestID) { requestClearHistory() }
         .alert("Clear Clipboard History?", isPresented: $isShowingClearAlert) {
             Button("Cancel", role: .cancel) { }
             Button("Clear History", role: .destructive) { clearHistory() }
@@ -280,9 +275,7 @@ struct NavigationBarView: View {
     private func createPinboard() {
         let trimmed = newPinboardName.trimmingCharacters(in: .whitespaces)
         let name = trimmed.isEmpty ? nextPinboardName() : uniquePinboardName(preferred: trimmed)
-        let pinboard = Pinboard(name: name, displayOrder: pinboards.count)
-        modelContext.insert(pinboard)
-        try? modelContext.save()
+        let pinboard = ClipStore.createPinboard(named: name, in: modelContext)
         newPinboardName = ""
         appState.selectedTab = .pinboard(pinboard.id)
     }
@@ -372,183 +365,5 @@ struct NavigationBarView: View {
             appState.selectedTab = .history
         }
         ClipStore.deletePinboard(pinboard, in: modelContext)
-    }
-}
-
-// MARK: - NavTabButton (extracted for @State hover)
-
-private struct NavTabButton: View {
-    let label: String
-    let icon: String?
-    let isActive: Bool
-    let isDropTargeted: Bool
-    let colorScheme: ColorScheme
-    let action: () -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .medium))
-                }
-
-                Text(label)
-                    .font(isActive ? DesignTokens.Nav.activeFont : DesignTokens.Nav.inactiveFont)
-                    .lineLimit(1)
-            }
-            .foregroundStyle(
-                isActive
-                    ? DesignTokens.Nav.activeTextColor(for: colorScheme)
-                    : DesignTokens.Nav.inactiveTextColor(for: colorScheme)
-            )
-            .padding(.horizontal, 10)
-            .frame(height: DesignTokens.Nav.tabHeight)
-            .background(
-                isDropTargeted
-                    ? Color.accentColor.opacity(colorScheme == .dark ? 0.24 : 0.16)
-                    : isActive || isHovered
-                    ? DesignTokens.Nav.activeBackground(for: colorScheme)
-                    : Color.clear
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.Nav.tabCornerRadius, style: .continuous)
-                    .strokeBorder(
-                        isDropTargeted ? Color.accentColor.opacity(0.7) : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.Nav.tabCornerRadius, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .animation(.easeInOut(duration: 0.15), value: isHovered)
-        .animation(.easeInOut(duration: 0.15), value: isActive)
-        .animation(.easeInOut(duration: 0.12), value: isDropTargeted)
-    }
-}
-
-// MARK: - NavIconButton (icon-only button with hover)
-
-private struct NavIconButton: View {
-    let icon: String
-    let iconSize: CGFloat
-    let colorScheme: ColorScheme
-    let action: () -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: iconSize, weight: .medium))
-                .foregroundStyle(DesignTokens.Nav.inactiveTextColor(for: colorScheme))
-                .frame(width: 28, height: DesignTokens.Nav.tabHeight)
-                .background(
-                    isHovered
-                        ? DesignTokens.Nav.activeBackground(for: colorScheme)
-                        : Color.clear
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .animation(.easeInOut(duration: 0.15), value: isHovered)
-    }
-}
-
-// MARK: - OptionsMenuButton (NSMenu-based for proper centering)
-
-private struct OptionsMenuButton: View {
-    let colorScheme: ColorScheme
-    let searchState: SearchState
-
-    @State private var isHovered = false
-
-    var body: some View {
-        NavIconButton(
-            icon: "ellipsis",
-            iconSize: 14,
-            colorScheme: colorScheme
-        ) {
-            showMenu()
-        }
-    }
-
-    private func showMenu() {
-        let menu = NSMenu()
-
-        // Filter by Type submenu
-        let typeMenu = NSMenu()
-        for type in ContentType.allCases {
-            let item = NSMenuItem(title: type.displayName, action: nil, keyEquivalent: "")
-            let isSelected = searchState.selectedContentTypes.contains(type)
-            if isSelected {
-                item.state = .on
-            }
-            item.target = MenuActionTarget.shared
-            item.representedObject = MenuAction.toggleContentType(type, searchState)
-            item.action = #selector(MenuActionTarget.performAction(_:))
-            typeMenu.addItem(item)
-        }
-        if !searchState.selectedContentTypes.isEmpty {
-            typeMenu.addItem(.separator())
-            let clearItem = NSMenuItem(title: "Clear Filters", action: nil, keyEquivalent: "")
-            clearItem.target = MenuActionTarget.shared
-            clearItem.representedObject = MenuAction.clearContentTypes(searchState)
-            clearItem.action = #selector(MenuActionTarget.performAction(_:))
-            typeMenu.addItem(clearItem)
-        }
-        let typeMenuItem = NSMenuItem(title: "Filter by Type", action: nil, keyEquivalent: "")
-        typeMenuItem.submenu = typeMenu
-        menu.addItem(typeMenuItem)
-
-        // Filter by Date submenu
-        let dateMenu = NSMenu()
-        for filter in SearchState.DateFilter.allCases {
-            let item = NSMenuItem(title: filter.rawValue, action: nil, keyEquivalent: "")
-            if searchState.dateFilter == filter {
-                item.state = .on
-            }
-            item.target = MenuActionTarget.shared
-            item.representedObject = MenuAction.setDateFilter(filter, searchState)
-            item.action = #selector(MenuActionTarget.performAction(_:))
-            dateMenu.addItem(item)
-        }
-        let dateMenuItem = NSMenuItem(title: "Filter by Date", action: nil, keyEquivalent: "")
-        dateMenuItem.submenu = dateMenu
-        menu.addItem(dateMenuItem)
-
-        // Show menu at mouse location
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-    }
-}
-
-// MARK: - NSMenu action helpers
-
-private enum MenuAction {
-    case toggleContentType(ContentType, SearchState)
-    case clearContentTypes(SearchState)
-    case setDateFilter(SearchState.DateFilter, SearchState)
-}
-
-@MainActor
-private final class MenuActionTarget: NSObject {
-    static let shared = MenuActionTarget()
-
-    @objc func performAction(_ sender: NSMenuItem) {
-        guard let action = sender.representedObject as? MenuAction else { return }
-        Task { @MainActor in
-            switch action {
-            case .toggleContentType(let type, let state):
-                state.toggleContentType(type)
-            case .clearContentTypes(let state):
-                state.selectedContentTypes = []
-            case .setDateFilter(let filter, let state):
-                state.dateFilter = filter
-            }
-        }
     }
 }

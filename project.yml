@@ -58,10 +58,24 @@ targets:
     sources:
       - Tests
       - Source/Models
-      - Source/Services/ClipStore.swift
-      - Source/Services/HistoryRetention.swift
-      - Source/Services/MultiPastePlanner.swift
+      # Compiled in directly instead of hosting the app, which would open the real store and register hotkeys.
       - Source/SearchState.swift
+      - Source/Panel/PanelGeometry.swift
+      - Source/Panel/PanelKeyCommand.swift
+      - Source/Panel/PanelPresentation.swift
+      - Source/Services/ClipboardItem+Drag.swift
+      - Source/Services/ClipCapture.swift
+      - Source/Services/ClipDataLoader.swift
+      - Source/Services/ClipStore.swift
+      - Source/Services/ContentTypeClassifier.swift
+      - Source/Services/HistoryRetention.swift
+      - Source/Services/ImageConverter.swift
+      - Source/Services/MultiPastePlanner.swift
+      - Source/Services/PasteService.swift
+      - Source/Services/StoreManager.swift
+      - Source/Services/TemporaryImageStore.swift
+      - Source/Utilities/ByteCountFormat.swift
+      - Source/Utilities/TextHighlighter.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.khangng2100.QuickPasteTests

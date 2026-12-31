@@ -14,31 +14,33 @@ Optional watch mode (rebuild on `Source/` / `project.yml` changes; needs `fswatc
 bash scripts/dev-run.sh --watch
 ```
 
+Run the unit tests:
+
+```bash
+bash scripts/test.sh
+```
+
 Do **not** use `scripts/build-release.sh` for day-to-day development — that script archives a Release build, signs Sparkle inside-out, builds a DMG, and updates `appcast.xml`.
 
 ## Release & Distribution
 
 Release host: [GitHub](https://github.com/khangnguyen2100/QuickPaste). DMG filename: `QuickPaste-v{VERSION}.dmg` (matches appcast URL). Releases are built locally (Sparkle EdDSA key lives in the Keychain), not in CI.
 
-### Checklist (each release)
+### Each release
 
-1. **Bump version** in `Source/Info.plist`:
-   - `CFBundleShortVersionString` — user-facing, e.g. `1.0.2`
-   - `CFBundleVersion` — integer build number Sparkle compares, e.g. `2` (must increase every release)
-2. **Add a new `<item>` at the top of `appcast.xml`** (copy the previous block). Fill:
-   - `title`, `sparkle:version` (= `CFBundleVersion`), `sparkle:shortVersionString`, release notes, `pubDate`
-   - enclosure `url`: `https://github.com/khangnguyen2100/QuickPaste/releases/download/v{VERSION}/QuickPaste-v{VERSION}.dmg`
-   - leave `sparkle:edSignature` / `length` as placeholders — the build script fills the **first** item only
-3. **Build**: `bash scripts/build-release.sh`
-   - Writes `build/QuickPaste-v{VERSION}.dmg`
-   - EdDSA-signs the DMG and patches `edSignature` + `length` on the first appcast item
-4. **Sanity-check `appcast.xml`**: first item has real signature/length; older items unchanged
-5. **Commit & push** code + `Info.plist` + `appcast.xml`
-6. **Tag**: `git tag v{VERSION} && git push origin v{VERSION}`
-7. **Create GitHub release**: `gh release create v{VERSION} build/QuickPaste-v{VERSION}.dmg --repo khangnguyen2100/QuickPaste --title v{VERSION}` (or web UI) — upload **only** the DMG
-8. On Gatekeeper issues: `xattr -cr /Applications/QuickPaste.app`
+1. `bash scripts/release.sh prepare 1.2.0 "First change" "Second change"` bumps `Info.plist` (version and build number),
+   adds the appcast item, runs `build-release.sh` (DMG in `build/`), and fills in the signature, size and cask sha256.
+2. Install the DMG from `build/` and check that it works. Commit any code changes; the publish step only commits the
+   release files (`Info.plist`, `appcast.xml`, `Casks/quickpaste.rb`).
+3. `bash scripts/release.sh publish` commits, tags, uploads the DMG, then pushes `main`. It asks before doing anything.
 
-**Important:** Add the new appcast item **before** running the build script. The script does not create items — it only overwrites signature/length of the first `<item>`.
+`main` is pushed **last** because it carries `appcast.xml` and the cask: pushing it earlier offers users an update they
+can't download yet. `gh` must be logged in to an account with push access to the repository.
+
+### Homebrew
+
+`Casks/quickpaste.rb` makes this repository its own tap. It can't go into the official homebrew-cask, which only accepts
+notarized apps (needs a paid Apple Developer ID).
 
 ## Sparkle Auto-Update
 
@@ -55,7 +57,14 @@ Release host: [GitHub](https://github.com/khangnguyen2100/QuickPaste). DMG filen
 - macOS 14+ target
 - Uses SwiftData (`#Index` and `#Unique` are macOS 15-only, so do not use them)
 - KeyboardShortcuts, Sparkle SPM dependencies
-- `skipNextChange` pattern: ClipboardMonitor.skipNextChange() is required before calling PasteService
+- `skipNextChange` pattern: ClipboardMonitor.skipNextChange() is required before PasteService.write
 - Hosts SwiftUI via NSPanel(nonactivatingPanel) + NSHostingView
+- **Never move the panel's window off its screen**, not even to animate it: another display may be stacked there. Slide
+  the content inside the window instead (`PanelGeometry.hiddenContentFrame`)
+- **Never give the panel `.canJoinAllSpaces`**: a panel that loses a Space doesn't get it back until relaunch. Use
+  `.moveToActiveSpace`
+- Don't read `ClipboardItem.rawData` of images in views; it stays in memory until the app quits. Use `ClipDataLoader`
+- Released builds run **outside** the sandbox and dev builds run inside it, so they use separate stores
+- Tests compile the sources they need (see `project.yml`) instead of hosting the app, so they never touch real data
 - **SwiftData save rule**: always call `try? modelContext.save()` after data changes (insert/delete/update). Do not rely on autosave
 - **View lifecycle caution**: conditionally showing a view containing `@Query` with if/else inside an NSHostingView can break @Query synchronization on destroy/recreate. Use the ZStack + opacity pattern

@@ -48,6 +48,15 @@ enum ClipStore {
 
     // MARK: - Pinboard
 
+    @discardableResult
+    static func createPinboard(named name: String, in context: ModelContext) -> Pinboard {
+        let existing = (try? context.fetch(FetchDescriptor<Pinboard>())) ?? []
+        let pinboard = Pinboard(name: name, displayOrder: (existing.map(\.displayOrder).max() ?? -1) + 1)
+        context.insert(pinboard)
+        try? context.save()
+        return pinboard
+    }
+
     static func pinboard(_ pinboard: Pinboard, containsContentHash hash: String) -> Bool {
         pinboard.entries.contains { !$0.isDeleted && $0.clipboardItem?.contentHash == hash }
     }
@@ -83,6 +92,34 @@ enum ClipStore {
     }
 
     // MARK: - History
+
+    /// Copying the same content again within this window doesn't create a second clip.
+    static let duplicateWindow: TimeInterval = 10
+
+    /// Returns false when the same content was already captured moments ago.
+    @discardableResult
+    static func insert(_ capture: ClipCapture, in context: ModelContext) -> Bool {
+        let hash = capture.contentHash
+        let since = capture.capturedAt.addingTimeInterval(-duplicateWindow)
+        let duplicates = FetchDescriptor<ClipboardItem>(
+            predicate: #Predicate { $0.isInHistory == true && $0.contentHash == hash && $0.copiedAt > since }
+        )
+        guard ((try? context.fetchCount(duplicates)) ?? 0) == 0 else { return false }
+
+        let item = ClipboardItem(
+            contentType: capture.content.contentType,
+            rawData: capture.content.rawData,
+            textContent: capture.content.textContent,
+            thumbnailData: capture.thumbnailData,
+            sourceAppName: capture.sourceAppName,
+            sourceAppBundleId: capture.sourceAppBundleId,
+            contentHash: hash
+        )
+        item.copiedAt = capture.capturedAt
+        context.insert(item)
+        try? context.save()
+        return true
+    }
 
     static func deleteHistoryItems(_ items: [ClipboardItem], in context: ModelContext) {
         for item in items where item.isInHistory {

@@ -76,7 +76,9 @@ codesign --force --sign - "${SPARKLE_FW}/Autoupdate"
 codesign --force --sign - "${SPARKLE_FW}/Updater.app"
 codesign --force --sign - "${DMG_DIR}/${APP_NAME}.app/Contents/Frameworks/Sparkle.framework"
 
-# Sign outer app last with identifier-based designated requirement
+# Sign outer app last with identifier-based designated requirement.
+# No --entitlements: released builds have always run outside the sandbox, unlike dev builds. Turning the sandbox on
+# would move the clipboard store into a container and break Sparkle's installer, so it needs a migration first.
 codesign --force --sign - --requirements "=designated => identifier \"${BUNDLE_ID}\"" "${DMG_DIR}/${APP_NAME}.app"
 
 # Create symlink to /Applications in DMG staging
@@ -137,49 +139,52 @@ echo "    DMG: ${DMG_OUTPUT}"
 echo "    SHA256: ${SHA256}"
 echo "    Size: $(du -h "${DMG_OUTPUT}" | awk '{print $1}')"
 
-# EdDSA signing with Sparkle
-SIGN_UPDATE=$(find "${HOME}/Library/Developer/Xcode/DerivedData" "${PROJECT_DIR}/.build" -name "sign_update" -path "*/Sparkle/bin/*" 2>/dev/null | head -1 || true)
-
-if [ -x "${SIGN_UPDATE}" ]; then
-    echo ""
-    echo "==> Signing DMG with EdDSA..."
-    SIGN_OUTPUT=$("${SIGN_UPDATE}" "${DMG_OUTPUT}" 2>&1)
-    ED_SIGNATURE=$(echo "${SIGN_OUTPUT}" | grep "sparkle:edSignature" | sed 's/.*sparkle:edSignature="\([^"]*\)".*/\1/' || true)
-
-    if [ -n "${ED_SIGNATURE}" ]; then
-        echo "    EdDSA Signature: ${ED_SIGNATURE}"
-
-        # Update appcast.xml — only the FIRST occurrence (current version)
-        APPCAST="${PROJECT_DIR}/appcast.xml"
-        if [ -f "${APPCAST}" ]; then
-            echo "==> Updating appcast.xml (first item only)..."
-            awk -v sig="${ED_SIGNATURE}" -v len="${DMG_SIZE}" '
-                BEGIN { sig_done=0; len_done=0 }
-                !sig_done && /sparkle:edSignature=/ {
-                    sub(/sparkle:edSignature="[^"]*"/, "sparkle:edSignature=\"" sig "\"")
-                    sig_done=1
-                }
-                !len_done && /length=/ {
-                    sub(/length="[^"]*"/, "length=\"" len "\"")
-                    len_done=1
-                }
-                { print }
-            ' "${APPCAST}" > "${APPCAST}.tmp" && mv "${APPCAST}.tmp" "${APPCAST}"
-            echo "    appcast.xml updated with signature and file size"
-        fi
-    else
-        echo "    WARNING: Could not extract EdDSA signature"
-        echo "    sign_update output: ${SIGN_OUTPUT}"
-    fi
-else
-    echo ""
-    echo "==> Sparkle sign_update not found. Build the project first to download Sparkle."
+# EdDSA signing with Sparkle. Anything that fails here must stop the release: without a valid signature,
+# installed copies of the app reject the update.
+SIGN_UPDATE="${SIGN_UPDATE:-$(find "${HOME}/Library/Developer/Xcode/DerivedData" -name sign_update -path "*/Sparkle/bin/*" -print -quit 2>/dev/null || true)}"
+if [ ! -x "${SIGN_UPDATE}" ]; then
+    echo "ERROR: Sparkle's sign_update was not found. Run scripts/dev-run.sh once to download Sparkle." >&2
+    exit 1
 fi
 
 echo ""
-echo "==> Next steps:"
-echo "    1. Confirm appcast.xml first <item> has correct version, URL, edSignature, length"
-echo "    2. git add / commit / push (code + Info.plist + appcast.xml)"
-echo "    3. git tag v${VERSION} && git push origin v${VERSION}"
-echo "    4. gh release create v${VERSION} \"${DMG_OUTPUT}\" --repo khangnguyen2100/QuickPaste --title v${VERSION}"
-echo "       (or upload via https://github.com/khangnguyen2100/QuickPaste/releases/new)"
+echo "==> Signing DMG with EdDSA..."
+SIGN_OUTPUT=$("${SIGN_UPDATE}" "${DMG_OUTPUT}" 2>&1) || { echo "ERROR: ${SIGN_OUTPUT}" >&2; exit 1; }
+ED_SIGNATURE=$(echo "${SIGN_OUTPUT}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
+if [ -z "${ED_SIGNATURE}" ]; then
+    echo "ERROR: Could not read the EdDSA signature from: ${SIGN_OUTPUT}" >&2
+    exit 1
+fi
+
+echo "==> Updating appcast.xml (first item) and the Homebrew cask..."
+python3 - "${PROJECT_DIR}" "${VERSION}" "${ED_SIGNATURE}" "${DMG_SIZE}" "${SHA256}" <<'PY'
+import pathlib, re, sys
+
+root, version, signature, size, sha256 = sys.argv[1:]
+
+def update(path, replacements):
+    file = pathlib.Path(root, path)
+    text = file.read_text()
+    for pattern, value in replacements:
+        text, count = re.subn(pattern, lambda _: value, text, count=1)
+        if count != 1:
+            sys.exit(f"ERROR: {path} has nothing matching {pattern}")
+    file.write_text(text)
+
+appcast = pathlib.Path(root, "appcast.xml").read_text()
+first = re.search(r"<sparkle:shortVersionString>([^<]*)<", appcast)
+if not first or first.group(1) != version:
+    sys.exit(f"ERROR: the first appcast item is not {version}. Add it before building.")
+
+update("appcast.xml", [
+    (r'sparkle:edSignature="[^"]*"', f'sparkle:edSignature="{signature}"'),
+    (r'\blength="[^"]*"', f'length="{size}"'),
+])
+update("Casks/quickpaste.rb", [
+    (r'version "[^"]*"', f'version "{version}"'),
+    (r'sha256 "[^"]*"', f'sha256 "{sha256}"'),
+])
+PY
+
+echo ""
+echo "==> Ready. Publish with: bash scripts/release.sh publish"
