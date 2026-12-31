@@ -6,6 +6,23 @@
     <description>Most recent changes with links to updates.</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.2</title>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+      <description><![CDATA[
+        <ul>
+          <li>improve</li>
+        </ul>
+      ]]></description>
+      <pubDate>Thu, 31 Dec 2026 16:02:07 +0000</pubDate>
+      <enclosure
+        url="https://github.com/khangnguyen2100/QuickPaste/releases/download/v1.1.2/QuickPaste-v1.1.2.dmg"
+        type="application/octet-stream"
+        sparkle:edSignature="4U6yQfkPmqq26lHTJeoAvRjHy7uap44d+uyE7BitYno3TRpCDuzCU0Sku9IRa69dv44G0T0OKCB0SlJA+YIYAA=="
+        length="4810219"
+      />
+    </item>
+    <item>
       <title>Version 1.1.1</title>
       <sparkle:version>3</sparkle:version>
       <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>

@@ -1,6 +1,6 @@
 cask "quickpaste" do
-  version "1.1.1"
-  sha256 "c7a010a11d6f7bd8208b64a0c228139588d12b0b4ee4849d6442fa3487e6bfa2"
+  version "1.1.2"
+  sha256 "20095ad9316f145aafe80b45cc3d32ceba2d409fc870825ac96ab60c5c12bf96"
 
   url "https://github.com/khangnguyen2100/QuickPaste/releases/download/v#{version}/QuickPaste-v#{version}.dmg"
   name "QuickPaste"
