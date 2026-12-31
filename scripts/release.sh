@@ -3,7 +3,9 @@ set -euo pipefail
 
 # Usage:
 #   bash scripts/release.sh prepare 1.2.0 "First change" "Second change"
-#   bash scripts/release.sh publish
+#   bash scripts/release.sh publish [--yes]
+#
+# The Release workflow (.github/workflows/release.yml) runs both steps on every merge to main.
 
 REPO="khangnguyen2100/QuickPaste"
 RELEASE_FILES=(Source/Info.plist appcast.xml Casks/quickpaste.rb)
@@ -67,6 +69,20 @@ PY
     fi
 }
 
+# Pushes the release commit. If main moved on during the build, the release is merged on top of it: the tag has to stay
+# reachable from main, and what was merged meanwhile goes out with the next release.
+push_main() {
+    local tag="$1"
+    for _ in 1 2 3; do
+        git push origin main && return 0
+        git fetch origin main || continue
+        git merge-base --is-ancestor FETCH_HEAD main && continue
+        git checkout -q -B main FETCH_HEAD || return 1
+        git merge --no-ff -m "QuickPaste ${tag}" "$tag" || { git merge --abort; return 1; }
+    done
+    return 1
+}
+
 publish() {
     local version tag dmg sha
     version=$(plist "Print CFBundleShortVersionString")
@@ -80,11 +96,13 @@ publish() {
     [ "$(git branch --show-current)" = main ] || fail "Switch to main first"
     git rev-parse -q --verify "refs/tags/${tag}" >/dev/null && fail "Tag ${tag} already exists"
     [ -z "$(git status --porcelain -- . $(printf ':!%s ' "${RELEASE_FILES[@]}"))" ] || fail "Commit your other changes first"
-    [ "$(gh api "repos/${REPO}" --jq .permissions.push)" = true ] \
-        || fail "The active gh account can't push to ${REPO}. Switch with: gh auth switch"
 
-    read -r -p "Publish ${tag} to ${REPO}? [y/N] " answer
-    [[ "$answer" =~ ^[Yy]$ ]] || fail "Cancelled"
+    if [ "${1:-}" != --yes ]; then
+        [ "$(gh api "repos/${REPO}" --jq .permissions.push)" = true ] \
+            || fail "The active gh account can't push to ${REPO}. Switch with: gh auth switch"
+        read -r -p "Publish ${tag} to ${REPO}? [y/N] " answer
+        [[ "$answer" =~ ^[Yy]$ ]] || fail "Cancelled"
+    fi
 
     if [ -n "$(git status --porcelain -- "${RELEASE_FILES[@]}")" ]; then
         git add -- "${RELEASE_FILES[@]}"
@@ -92,14 +110,19 @@ publish() {
     fi
     git tag "$tag"
     git push origin "$tag"
-    gh release create "$tag" "$dmg" --repo "$REPO" --title "$tag" --generate-notes
-    # Last, because main serves the appcast and the cask, which both point at the DMG uploaded above.
-    git push origin main
+    # main goes last, because it serves the appcast and the cask, which both point at the DMG uploaded here.
+    if ! gh release create "$tag" "$dmg" --repo "$REPO" --title "$tag" --generate-notes || ! push_main "$tag"; then
+        # Nobody was offered this version yet. Take it back so that the next attempt can use the same number.
+        gh release delete "$tag" --repo "$REPO" --yes || true
+        git push origin --delete "$tag" || true
+        git tag -d "$tag"
+        fail "Could not publish ${tag}"
+    fi
     echo "==> Published ${tag}"
 }
 
 case "${1:-}" in
     prepare) shift; prepare "$@" ;;
-    publish) publish ;;
+    publish) shift; publish "$@" ;;
     *) sed -n '4,6p' "$0"; exit 1 ;;
 esac
