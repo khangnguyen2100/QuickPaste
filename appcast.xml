@@ -11,7 +11,14 @@
       <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
       <description><![CDATA[
         <ul>
-          <li>improve</li>
+          <li>New option to install updates automatically: Settings → About</li>
+          <li>The panel now opens on the screen and Space you are working in, even if it was left open on another one</li>
+          <li>With displays stacked vertically, the panel no longer slides across the other display</li>
+          <li>Dragging a file clip into another app now drops the actual file</li>
+          <li>Text that only starts with a link is saved as text, not as a link</li>
+          <li>The clear-history shortcut (⇧⌘⌫) only works while the panel is open, so it no longer blocks Empty Trash in Finder</li>
+          <li>Less memory used with large images, and temporary image files are now cleaned up</li>
+          <li>A damaged clipboard store no longer overwrites the last good backup</li>
         </ul>
       ]]></description>
       <pubDate>Thu, 31 Dec 2026 16:02:07 +0000</pubDate>
